@@ -211,7 +211,7 @@ def stereo_extrinsic(transforms):
 
 
 def imu_extrinsic(transforms):
-    """The device's `cam0 <- imu0` transform, when it sent one (reported, not used yet)."""
+    """The device's `cam0 <- imu0` transform, used by the optional orientation aid."""
     for topic, value in sorted((transforms or {}).items()):
         if not isinstance(value, dict):
             continue
@@ -225,8 +225,8 @@ def imu_extrinsic(transforms):
                 'translation_m': [float(v) for v in (value.get('translation') or [])] or None,
                 'rotation_xyzw': [float(v) for v in (value.get('rotation') or [])] or None,
                 'rotation_angle_deg': rotation_angle_deg(value.get('rotation')),
-                'note': ('device-reported mounting of the camera IMU; not used by any '
-                         'coordinate chain in this project yet')}
+                'note': ('device-reported mounting used by the optional world orientation aid; '
+                         'not independently verified')}
     return {'status': STATUS_NOT_RECEIVED, 'evidence': EVIDENCE_DEVICE_REPORTED,
             'reason': 'no IMU FrameTransform was received in this session'}
 

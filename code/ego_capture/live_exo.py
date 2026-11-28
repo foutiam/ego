@@ -1,4 +1,4 @@
-"""Live DirectShow EXO previews and session-local video recording."""
+"""Live native EXO previews and session-local video recording."""
 from __future__ import annotations
 
 import csv
@@ -11,6 +11,7 @@ import time
 import av
 
 from visuotactile.pose import jpeg_preview
+from .video_sources import macos_sources, open_video_source, decoded_frames
 
 
 ROLES = ('exo1', 'exo2', 'exo3')
@@ -63,7 +64,7 @@ class ExoVideo:
             self.stream.width, self.stream.height = frame.width, frame.height
             self.stream.pix_fmt = 'yuv420p'
             self.stream.time_base = self.stream.codec_context.time_base = TIME_BASE
-            self.stream.codec_context.thread_count = 1
+            self.stream.codec_context.thread_count = 4 if sys.platform == 'darwin' else 1
             self.stream.options = {'preset': 'ultrafast', 'tune': 'zerolatency', 'crf': '18'}
             self.timestamps = self.path.with_suffix('.csv').open('x', encoding='utf-8', newline='')
             self.csv = csv.writer(self.timestamps)
@@ -119,6 +120,8 @@ class ExoFeed:
         self.lock = threading.Lock()
         self.preview = None
         self.arrival_ns = 0
+        self.latest_frame = None
+        self.capture_generation = 0
         self.shape = None
         self.rate = Fraction(30)
         self.error = None
@@ -129,15 +132,18 @@ class ExoFeed:
     def run(self):
         while not self.stop.is_set():
             try:
-                with av.open('video=' + self.source['id'], format='dshow', timeout=(4, 2)) as camera:
+                with open_video_source(self.source) as camera:
+                    with self.lock:
+                        self.capture_generation += 1
                     stream = camera.streams.video[0]
                     rate = stream.average_rate or stream.base_rate or Fraction(30)
-                    for frame in camera.decode(video=0):
+                    for frame in decoded_frames(camera, self.stop):
                         if self.stop.is_set():
                             return
                         wall, mono = time.time_ns(), time.monotonic_ns()
                         with self.lock:
                             self.arrival_ns = mono
+                            self.latest_frame = (frame, wall, mono)
                             self.shape = [frame.width, frame.height]
                             self.rate = rate
                             self.error = None
@@ -150,7 +156,9 @@ class ExoFeed:
                             want_preview = not self.preview or mono - self.preview[0] >= 100_000_000
                         if want_preview:
                             height = max(1, round(frame.height * min(frame.width, 640) / frame.width))
-                            rgb = frame.reformat(width=min(frame.width, 640), height=height, format='rgb24').to_ndarray()
+                            # Shared VideoFrame's cached swscale converter is not thread safe.
+                            with self.lock:
+                                rgb = frame.reformat(width=min(frame.width, 640), height=height, format='rgb24').to_ndarray()
                             preview = jpeg_preview(rgb, width=640)
                             with self.lock:
                                 self.preview = (mono, preview)
@@ -168,14 +176,17 @@ class LiveExo:
     def __init__(self):
         self.catalog = {}
         self.feeds = {}
+        self.setup_errors = {}
 
     def discover(self):
-        self.catalog = {source['id']: source for source in directshow_sources()}
+        sources = macos_sources() if sys.platform == 'darwin' else directshow_sources()
+        self.catalog = {source['id']: source for source in sources}
         return list(self.catalog.values())
 
     def bind(self, role, source_id):
         if role not in ROLES:
             raise ValueError('请选择 EXO 1–3')
+        self.setup_errors.pop(role, None)
         old = self.feeds.get(role)
         if (old.source['id'] if old else '') == source_id:
             return
@@ -190,8 +201,25 @@ class LiveExo:
         if source:
             self.feeds[role] = ExoFeed(source)
 
+    def configure(self, assignments):
+        if not assignments:
+            return
+        try:
+            self.discover()
+        except Exception as error:
+            self.setup_errors = {role: dict(id=source, ready=False, shape=None,
+                                           preview_id=None, error=str(error))
+                                 for role, source in assignments.items()}
+            return
+        for role, source in assignments.items():
+            try:
+                self.bind(role, source)
+            except Exception as error:
+                self.setup_errors[role] = dict(id=source, ready=False, shape=None,
+                                              preview_id=None, error=str(error))
+
     def state(self):
-        result = {}
+        result = dict(self.setup_errors)
         now = time.monotonic_ns()
         for role, feed in self.feeds.items():
             with feed.lock:

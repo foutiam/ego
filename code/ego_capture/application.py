@@ -118,6 +118,7 @@ class Application:
         self.token = secrets.token_urlsafe(24)
         self.job = None
         self.lock = threading.Lock()
+        self.world = None
         self.depth = None           # DepthRunner, created on first depth API call
         self.tracker = None         # DepthTracker, created on first track API call
         self.event_jobs = None
@@ -189,6 +190,13 @@ class Application:
 
     def open_qnbot_calibration(self):
         raise ValueError('官方 QnBot 串口标定已停用：Console 会连接 COM3 telemetry，真实手套数据应走本采集站 COM8 external bridge')
+
+    def world_space(self):
+        from ego_capture.world_space import LiveWorld
+        with self.lock:
+            if self.world is None:
+                self.world = LiveWorld(self)
+        return self.world
 
     def handpose_module(self):
         """The camera-frame hand-pose pipeline (transform convention + three views)."""
@@ -1036,7 +1044,7 @@ class Application:
                              and p['pid'] == self.config['camera_pid']],
             'glove_match': [p for p in ports if p['vid'] == self.config['glove_vid']
                             and p['pid'] == self.config['glove_pid']],
-            'virtual_cameras_note': '头戴双目和手套使用串口协议，EXO 使用 Windows 视频设备。',
+            'virtual_cameras_note': '头戴双目和手套使用串口协议，EXO 使用系统视频设备（Windows DirectShow / macOS AVFoundation）。',
         }
 
     def live_sources(self, *, refresh_video=True):
@@ -1415,6 +1423,17 @@ class CaptureRoutes:
                 return self.send(200, app.devices.probe_report())
             if path == '/api/probe/sequence':
                 return self.send(200, app.devices.probe_sequence_status())
+            if path.startswith('/api/world/preview/'):
+                eye = path.removeprefix('/api/world/preview/').removesuffix('.jpg')
+                world = app.world_space()
+                image = (world.ego_head.preview(int(eye[-1])) if eye in ('ego0', 'ego1') else
+                         world.preview(eye) if eye in ('a', 'b') else None)
+                return self.send(200, image, 'image/jpeg') if image else self.send(404, {'message': '等待相机分目画面'})
+            if path == '/api/world/stream':
+                from .world_stream import serve
+                return serve(self, app.world_space())
+            if path == '/api/world/state':
+                return self.send(200, app.world_space().snapshot())
             if path == '/api/handpose/contract':
                 return self.send(200, app.handpose_module().contract_report())
             if path == '/api/handpose/fixture':
@@ -1607,7 +1626,7 @@ class CaptureRoutes:
                 return self.send(200, image.read_bytes(), 'image/jpeg')
             if path in ('/', '/index.html', '/app.js', '/style.css', '/guided-capture.js',
                         '/review_event_view.js', '/recorded-hand-view.js', '/exo-setup.js', '/contact-calibration.js',
-                        '/station-paths.js'):
+                        '/station-paths.js', '/world.html', '/world.js', '/world-display.js'):
                 p = WEB / ('index.html' if path == '/' else path[1:])
                 return self.send(200, p.read_bytes(),
                                  (mimetypes.guess_type(p.name)[0] or 'text/plain') + '; charset=utf-8')
@@ -1694,6 +1713,16 @@ class CaptureRoutes:
                         dev.bind_serial(role, source)
                     else:
                         dev.exo.bind(role, source)
+                        with app.lock:
+                            saved = read_json(app.config_path)
+                            assignments = dict(saved.get('exo_sources') or {})
+                            if source:
+                                assignments[role] = source
+                            else:
+                                assignments.pop(role, None)
+                            saved['exo_sources'] = assignments
+                            dump_json(app.config_path, saved)
+                            app.config['exo_sources'] = assignments
                 result = app.live_sources(refresh_video=False)
             elif path == '/api/record/quick':
                 if not app.connect_devices:
@@ -1830,6 +1859,10 @@ class CaptureRoutes:
                 dev.session.event(data['kind'], note=str(data.get('note', ''))[:1000],
                                   source='operator_button_not_precise_ground_truth')
                 result = {'ok': True}
+            elif path == '/api/world/action':
+                result = app.world_space().action(data.get('action'), data)
+            elif path == '/api/world/config':
+                result = app.world_space().save(data)
             elif path == '/api/handpose/marker-layout':
                 module = app.marker_layout_module()
                 stored = module.save_layout(app.root, data.get('layout') or {})
@@ -1960,7 +1993,7 @@ class CaptureRoutes:
             elif path == '/api/qnbot/calibration/start':
                 result = app.devices.start_qnbot_calibration()
             elif path == '/api/qnbot/calibration/capture':
-                result = app.devices.capture_qnbot_calibration()
+                result = app.devices.capture_qnbot_calibration(data.get('request_id'))
             elif path == '/api/qnbot/calibration/cancel':
                 result = app.devices.cancel_qnbot_calibration()
             elif path == '/api/qnbot/calibration/reuse':

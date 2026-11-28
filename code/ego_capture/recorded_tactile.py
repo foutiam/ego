@@ -9,7 +9,7 @@ import numpy as np
 
 from .contact_calibration import map_touch_time, move_between_camera_axes, raw_touch_time
 from visuotactile import skeleton_stream
-from visuotactile.protocol import GloveDecoder, decode_emf, decode_pressure
+from visuotactile.protocol import GloveDecoder, decode_emf, decode_pressure, glove_analysis_view
 
 MAX_DELTA_NS = 75_000_000
 SKELETON_STAMP = re.compile(rb'"host_mono_ns"\s*:\s*(\d+)')
@@ -126,6 +126,7 @@ def _recorded_calibration(path, size, mtime_ns):
 
 def _finger_scores(frame, calibration):
     """Use the saved zero and same touch-site score as the live view."""
+    frame = glove_analysis_view(frame)
     offsets = calibration.get('touch_offsets')
     baseline = calibration.get('touch_baseline')
     if not isinstance(offsets, list) or not isinstance(baseline, list) or len(offsets) != len(baseline):

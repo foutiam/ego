@@ -64,6 +64,8 @@ class Session:
                            evidence='real_devices',hand='Left' if 'left' in sides else 'Right',
                            pose_source='vision_estimate' if 'left' in sides else 'unavailable',
                            clock_alignment='host_receipt_unverified',raw_glove_units='unknown',
+                           glove_wire_protocol=config.get('glove_protocol', 'qnbot_legacy'),
+                           glove_analysis_layout='legacy_qn_548_view',
                            pose_metric_world_valid=False,format_version=1)
         self.files={};self.csvs={}
         for kind in ('camera', 'glove', *(kind for kind in self.glove_streams if kind != 'glove')):

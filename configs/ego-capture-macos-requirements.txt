@@ -1,0 +1,4 @@
+-r ego-capture-requirements.txt
+pyobjc-framework-AVFoundation==12.2.2
+qnbot-sdk-core==2.0.0
+qnbot-sdk-glove==2.0.0

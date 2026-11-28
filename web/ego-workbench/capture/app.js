@@ -659,6 +659,7 @@ function renderState() {
        report that state: with a record on disk the official output is up and the
        page must not keep asking for a calibration that already exists. */
     lastCalibPhase = phase;
+    lastCalibRequest = calibrationState.request_id || null;
     $('qnbotCalibrationState').textContent = detail;
     $('qnbotCalibrationState').title = [calibrationState.record_id, calibrationState.record_written, bridgeBuild]
       .filter(Boolean).join(' · ');
@@ -880,6 +881,7 @@ function renderJointCommand(glove) {
    stored record the bridge enables the official output at startup, so the empty
    state must say "waiting for the first frame", not "calibrate first". */
 let lastCalibPhase = null;
+let lastCalibRequest = null;
 const HAND_CHAINS = [
   ['thumb', ['thumb_metacarpal', 'thumb_proximal', 'thumb_distal', 'thumb_tip']],
   ['index', ['index_metacarpal', 'index_proximal', 'index_intermediate', 'index_distal', 'index_tip']],
@@ -3568,7 +3570,7 @@ $('reuseQnBotCalibration').addEventListener('click', async () => {
     toast(e.message);
   }
 });
-$('captureQnBotCalibration').addEventListener('click', async () => { try { await post('/api/qnbot/calibration/capture'); } catch(e){toast(e.message);} });
+$('captureQnBotCalibration').addEventListener('click', async () => { try { await post('/api/qnbot/calibration/capture', {request_id: lastCalibRequest}); } catch(e){toast(e.message);} });
 $('cancelQnBotCalibration').addEventListener('click', async () => { try { await post('/api/qnbot/calibration/cancel'); } catch(e){toast(e.message);} });
 $('refreshSessions').addEventListener('click', () => loadSessions().catch(error => toast(error.message)));
 /* Marker layout controls: the declared IDX -> position table, and the hand->vision registration

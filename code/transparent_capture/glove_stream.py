@@ -43,7 +43,7 @@ from visuotactile.protocol import (CHECKSUM_OFFSET, EMF_OFFSET, EMF_SIZE,
                                    GLOVE_DATA_TYPE, GLOVE_FRAME_SIZE,
                                    GLOVE_FRAME_TYPE, GLOVE_HEADER, GLOVE_LENGTH,
                                    PRESSURE_OFFSET, PRESSURE_SIZE, decode_emf,
-                                   decode_pressure)
+                                   decode_pressure, GloveDecoder, matrixhand_protocol)
 
 # Vendor-documented finger order for the EMF array (EMF_PROTOCOL_FACTS.md,
 # "Sensor and finger identity mapping": SDK `GloveFinger` = THUMB..PINKY).
@@ -338,6 +338,8 @@ def parse_glove_stream(session_dir, bin_name: str = 'glove.bin',
     ``visuotactile.protocol.GloveDecoder`` does.
     """
     session_dir = Path(session_dir)
+    if _matrix_session(session_dir, bin_name):
+        return _matrix_stream(session_dir, bin_name, include_frames)
     bin_path = session_dir / bin_name
     if not bin_path.is_file():
         raise FileNotFoundError(f'raw glove stream not found: {bin_path}')
@@ -497,6 +499,8 @@ def pressure_series(session_dir, bin_name: str = 'glove.bin') -> GloveSeries:
     declared decision, not this module's.
     """
     session_dir = Path(session_dir)
+    if _matrix_session(session_dir, bin_name):
+        return _matrix_series(session_dir, bin_name)
     bin_path = session_dir / bin_name
     if not bin_path.is_file():
         raise FileNotFoundError(f'raw glove stream not found: {bin_path}')
@@ -550,6 +554,85 @@ def pressure_series(session_dir, bin_name: str = 'glove.bin') -> GloveSeries:
             '854 LINE, 400 LWPOLYLINE, 3 POINT entities) and is an outline drawing with no taxel '
             'coordinate table, so no per-taxel position is derived from it',
         ])
+
+
+def _matrix_session(folder, bin_name):
+    meta = folder / 'metadata.json'
+    if meta.is_file() and json.loads(meta.read_text(encoding='utf-8-sig')).get('glove_wire_protocol') == 'matrixhand_v1':
+        return True
+    path = folder / bin_name
+    if path.is_file():
+        with path.open('rb') as stream:
+            return matrixhand_protocol.PREFIX in stream.read(8192)
+    return False
+
+
+MATRIX_UNRESOLVED = [
+    'MatrixHand device ticks are retained in raw frames; scale and cross-device clock alignment are unverified',
+    'Pressure is raw uint8 counts, without a force calibration',
+    '97-byte QN extension is preserved in raw frames; calibrated skeleton solver is not available on this host',
+    'Contact/probe offsets address the derived legacy QN analysis layout, not raw MatrixHand wire offsets',
+]
+
+
+def _matrix_frames(folder, bin_name):
+    from bisect import bisect_left
+    blob = (folder / bin_name).read_bytes()
+    parser = GloveDecoder()
+    frames = parser.feed(blob)
+    manifest = folder / (Path(bin_name).stem + '-reads.csv')
+    reads = []
+    if manifest.is_file():
+        with manifest.open(encoding='utf-8-sig', newline='') as handle:
+            reads = [(int(r['host_ns']), int(r['host_mono_ns']), int(r['offset']), int(r['length']))
+                     for r in csv.DictReader(handle)]
+    ends = [offset + length for _, _, offset, length in reads]
+    samples = []
+    for raw, end in frames:
+        index = bisect_left(ends, end)
+        arrival = reads[index][:2] if index < len(reads) and reads[index][2] < end else (None, None)
+        samples.append((raw, end - len(raw), arrival, decode_emf(raw), decode_pressure(raw)))
+    return blob, parser, reads, samples
+
+
+def _matrix_stream(folder, bin_name, include_frames):
+    from dataclasses import replace
+    blob, parser, reads, samples = _matrix_frames(folder, bin_name)
+    stream_seq, frame_seq, masks, hands, peaks, active, grids, frames = [], [], [], Counter(), [], [], [], []
+    for index, (raw, offset, arrival, emf, pressure) in enumerate(samples):
+        stream_seq.append(emf['stream_sequence']); frame_seq.append(emf['frame_sequence'])
+        masks.append(emf['valid_mask']); hands[emf['hand_side']] += 1
+        peaks.append(int(pressure.max())); active.append(int((pressure > 0).sum())); grids.append(pressure)
+        if include_frames:
+            frames.append(GloveFrame(index, offset, *arrival, emf['stream_sequence'], emf['frame_sequence'],
+                                     emf['valid_mask'], emf['hand_side'], tuple(f['valid'] for f in emf['fingers']),
+                                     peaks[-1], active[-1], hashlib.sha256(raw).hexdigest()))
+    result = _assemble(frames, stream_seq, frame_seq, masks, hands, peaks, active, grids, reads,
+                       len(blob), parser.good + parser.bad, len(parser.buffer),
+                       Counter({'invalid_envelope_candidates': parser.bad}) if parser.bad else Counter())
+    sizes = {len(raw) for raw, *_ in samples}
+    size = next(iter(sizes)) if len(sizes) == 1 else 0
+    reconciliation = dict(result.reads_reconciliation)
+    if reconciliation.get('available'):
+        whole = sum(length == size for _, _, _, length in reads) if size else 0
+        reconciliation.update(whole_frame_writes=whole, partial_or_batched_writes=len(reads) - whole)
+    return replace(result, frame_size=size, reads_reconciliation=reconciliation,
+                   unresolved=list(MATRIX_UNRESOLVED))
+
+
+def _matrix_series(folder, bin_name):
+    _, parser, _, samples = _matrix_frames(folder, bin_name)
+    sizes = {len(raw) for raw, *_ in samples}
+    return GloveSeries(
+        session_id=folder.name, frame_size=next(iter(sizes)) if len(sizes) == 1 else 0,
+        frames_parsed=parser.good + parser.bad, accepted=len(samples), rejected=parser.bad,
+        reject_reasons={'invalid_envelope_candidates': parser.bad} if parser.bad else {},
+        stream_sequence=[s[3]['stream_sequence'] for s in samples],
+        frame_sequence=[s[3]['frame_sequence'] for s in samples],
+        valid_mask=[s[3]['valid_mask'] for s in samples], hand_side=[s[3]['hand_side'] for s in samples],
+        host_ns=[s[2][0] for s in samples], host_mono_ns=[s[2][1] for s in samples],
+        grids=np.stack([s[4] for s in samples]) if samples else np.zeros((0, 23, 20), dtype=np.uint8),
+        unresolved=list(MATRIX_UNRESOLVED))
 
 
 def session_report(session_dir, include_frames: bool = False) -> dict:

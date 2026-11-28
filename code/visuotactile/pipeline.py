@@ -14,7 +14,7 @@ from collections import OrderedDict
 
 import cv2
 import numpy as np
-from .protocol import VisioDecoder, GloveDecoder, glove_side, protobuf, first
+from .protocol import VisioDecoder, GloveDecoder, glove_side, protobuf, first, glove_analysis_view
 from .devices import VideoDecoder
 from .pose import HandPose
 from .storage import contact_calibration_windows, dump_json, recorded_task_range
@@ -209,7 +209,7 @@ def process_session(path, config, progress=lambda _:None, infer_pose=True, *, pu
                 for raw,end in glove.feed(data):
                     if 'glove_sides' in meta and glove_side(raw) != 'left':
                         raise ValueError('左手串口录制包含非左手数据')
-                    raw_values.append(np.frombuffer(raw,dtype=np.uint8)[offsets].copy());times.append((mono-origin)/1e9)
+                    raw_values.append(np.frombuffer(glove_analysis_view(raw),dtype=np.uint8)[offsets].copy());times.append((mono-origin)/1e9)
             if not raw_values:
                 raise ValueError('左手手套记录中没有有效帧')
         right = GloveDecoder()

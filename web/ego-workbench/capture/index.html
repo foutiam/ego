@@ -14,6 +14,7 @@
     <button type="button" id="tabQuality" class="tab" data-tab="quality" role="tab" aria-controls="quality" aria-selected="false" tabindex="-1"><span aria-hidden="true">03</span>整理与验收</button>
     <button type="button" id="tabReview" class="tab" data-tab="review" role="tab" aria-controls="review" aria-selected="false" tabindex="-1"><span aria-hidden="true">04</span>选段与交接</button>
   </div>
+  <a href="./world.html" class="small">实时世界系</a>
   <span id="modeTag" class="tag">实时模式</span>
 </nav>
 <main>
@@ -188,7 +189,7 @@
 <div class="touch-controls"><button id="baseline">采集静置基线 · 3 秒</button>
 <span id="touchValue" class="muted">原始相对值，尚未换算为压力</span><span id="pressureValue" class="muted">压感网格等待数据</span></div>
 <p id="sensorSummary" class="muted">等待手套触觉通道数据…</p>
-<details><summary>数据含义与局限</summary><p>界面显示配置选定的字节通道原始值（按 2026-09-17 探针证据分组到各手指位点；位点分组尚未由操作员显式确认）。基线为相对响应，不是压力标定。「采集静置基线 · 3 秒」同时保存接触字节的逐字节中位数与 23×20 压感网格的逐格中位数（后者是触觉点图层的静置零点；缺失时该图层不画接触圆垫）。原始计数无单位、无标定曲线，两者都不是压力。手套厂牌/型号/IMU 未确认（VID 0483 / PID 5739 仅为通用 STM32 串口设备）。</p></details>
+<details><summary>数据含义与局限</summary><p>界面显示配置选定的字节通道原始值（按 2026-09-17 探针证据分组到各手指位点；位点分组尚未由操作员显式确认）。基线为相对响应，不是压力标定。「采集静置基线 · 3 秒」同时保存接触字节的逐字节中位数与 23×20 压感网格的逐格中位数（后者是触觉点图层的静置零点；缺失时该图层不画接触圆垫）。原始计数无单位、无标定曲线，两者都不是压力。手套型号与协议以当前工作站配置及设备诊断为准；USB 标识本身不能确认手套布局或 IMU。</p></details>
 </article>
 <article class="card guided-card" id="guidedCapture" aria-label="单次时间轴分项采集">
 <div class="card-title"><h2>单次时间轴 · 分项采集</h2><span id="guidedProgress" class="tag">准备中</span></div>

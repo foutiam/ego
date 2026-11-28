@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import time
+import threading
 
 from .live_exo import LiveExo
 from visuotactile.storage import dump_json
@@ -54,6 +55,18 @@ class StationDevices(Devices):
             self.sequence = int(json.loads(self.sequence_file.read_text(encoding='utf-8'))['last_recording'])
         except (OSError, ValueError, TypeError, KeyError):
             self.sequence = 0
+
+    def launch(self):
+        super().launch()
+        assignments = dict(self.config.get('exo_sources') or {})
+        if assignments:
+            def restore_exo():
+                with self.lock:
+                    if not self.stop.is_set():
+                        self.exo.configure(assignments)
+            worker = threading.Thread(target=restore_exo, name='ego-exo-restore', daemon=True)
+            worker.start()
+            self.threads.append(worker)
 
     @property
     def next_recording_name(self):

@@ -1,0 +1,111 @@
+{
+  "schema": "ego-world-space-v1",
+  "camera": "exo1",
+  "exo_profile": "",
+  "table_square_mm": 34.0,
+  "table_confirmed": true,
+  "marker_dictionary": "APRILTAG_36h11",
+  "markers": [
+    {
+      "idx": 1,
+      "side_m": 0.048,
+      "position_m": [
+        0.045,
+        0.0,
+        0.0
+      ],
+      "quaternion_xyzw": [
+        0.0,
+        -0.7071067811865475,
+        0.0,
+        0.7071067811865476
+      ]
+    },
+    {
+      "idx": 2,
+      "side_m": 0.035,
+      "position_m": [
+        0.0225,
+        0.03,
+        0.0
+      ],
+      "quaternion_xyzw": [
+        0.5,
+        -0.5,
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "idx": 3,
+      "side_m": 0.035,
+      "position_m": [
+        0.0225,
+        0.0,
+        0.03
+      ],
+      "quaternion_xyzw": [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "idx": 4,
+      "side_m": 0.035,
+      "position_m": [
+        0.0225,
+        -0.03,
+        0.0
+      ],
+      "quaternion_xyzw": [
+        -0.5,
+        -0.5,
+        -0.5,
+        0.5
+      ]
+    },
+    {
+      "idx": 5,
+      "side_m": 0.035,
+      "position_m": [
+        0.0225,
+        0.0,
+        -0.03
+      ],
+      "quaternion_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    }
+  ],
+  "marker_frame": "block_local",
+  "T_wrist_from_block": null,
+  "mount_confirmed": false,
+  "hand_side": "left",
+  "glove_time_offset_ms": 0.0,
+  "max_pair_delta_ms": 50.0,
+  "max_reprojection_px": 3.0,
+  "max_frame_age_ms": 500.0,
+  "exo_layout": {
+    "frame_size": [
+      4000,
+      1200
+    ],
+    "eye_a_roi": [
+      160,
+      0,
+      1920,
+      1200
+    ],
+    "eye_b_roi": [
+      2080,
+      0,
+      1920,
+      1200
+    ]
+  }
+}

@@ -11,6 +11,7 @@ import json
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -22,8 +23,9 @@ import serial
 from serial.tools import list_ports
 from .protocol import (VisioDecoder, GloveDecoder, decode_frame, decode_pressure, glove_side, protobuf, first,
                        string, camera_calibration, frame_transform, command,
-                       PRESSURE_OFFSET, PRESSURE_SIZE)
+                       PRESSURE_OFFSET, PRESSURE_SIZE, glove_analysis_view)
 from .pose import HandPose, jpeg_preview
+from . import ego_imu
 from .skeleton_stream import skeleton_record
 from .storage import Session, dump_json, safe_id
 
@@ -116,6 +118,12 @@ class Devices:
                     'glove_right':{'connected':False,'message':'选择右手串口后连接'},
                     'pose':{'detected':False,'message':'等待左手进入画面'},'notice':'','mode':'live'}
         self.latest=[None,None];self.previews=[None,None];self.video_queues=[queue.Queue(90),queue.Queue(90)]
+        self.world_camera_history=[collections.deque(maxlen=4),collections.deque(maxlen=4)]
+        self.ego_imu_history=collections.deque(maxlen=4096)
+        self.ego_imu_raw_history=collections.deque(maxlen=2048)
+        self.ego_imu_calibration={}
+        self.ego_imu_epoch=0
+        self.ego_imu_counts=dict(quaternion=0,raw=0,invalid=0)
         self.calibration={};self.identity={};self.channels={};self.ports={};self.baseline=None;self.baseline_until=0;self.baseline_samples=[]
         # Resting zero reference for the 23x20 pressure grid. It is a *different* quantity from the
         # byte baseline above (which covers the configured contact bytes only), so it is captured
@@ -149,6 +157,7 @@ class Devices:
         self.seq=None;self.seq_thread=None;self.seq_stop=threading.Event()
         self.mcal=None;self.mcal_thread=None;self.mcal_stop=threading.Event()
         self.mcal_last=None
+        self.skeleton_history=collections.deque(maxlen=512)
         self.retarget_process=None;self.retarget_thread=None;self.retarget_lock=threading.Lock();self.retarget_timestamp=0.0
         try:
             p=self.probe_root/'motion-calibration.json'
@@ -165,9 +174,17 @@ class Devices:
 
     def _start_retarget_bridge(self):
         project=Path(__file__).resolve().parents[2]
-        python=project/'src/matrixhand/qnbot-sim-console-windows-x64-portable/resources/runtime/python/python.exe'
-        bridge=project/'code/ego_capture/qnbot_retarget_bridge.py'
-        python = Path(self.config.get('qnbot_runtime_python') or python)
+        native = self.config.get('glove_protocol') == 'matrixhand_v1'
+        if native:
+            python = Path(self.config.get('matrixhand_runtime_python') or sys.executable)
+            bridge = project/'code/ego_capture/matrixhand_retarget_bridge.py'
+        else:
+            python=project/'src/matrixhand/qnbot-sim-console-windows-x64-portable/resources/runtime/python/python.exe'
+            bridge=project/'code/ego_capture/qnbot_retarget_bridge.py'
+            python = Path(self.config.get('qnbot_runtime_python') or python)
+        argv = [str(python), '-u', str(bridge), str(self.root)]
+        if native:
+            argv.append(str(self.config.get('glove_usb_serial') or 'external'))
         if not python.is_file() or not bridge.is_file():
             self.state['glove']['retargeting_status']='SDK runtime not found'
             return
@@ -175,7 +192,7 @@ class Devices:
             log=self.root/'logs';log.mkdir(parents=True,exist_ok=True)
             stderr=(log/'qnbot-retarget-bridge.err.log').open('a',encoding='utf-8')
             self.retarget_process=subprocess.Popen(
-                [str(python),str(bridge),str(self.root)],
+                argv,
                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=stderr,
                 # errors='replace': the vendor runtime encodes its stdout with the
                 # Windows ANSI codepage (gbk on this machine), so a single non-ASCII
@@ -207,7 +224,9 @@ class Devices:
                     # (2026-09-21: a finished fix looked as if it had never been applied).
                     self.state['glove'].update(retargeting_status='ready',skeleton_api=bool(message.get('skeleton_api')),
                                                skeleton_error=message.get('skeleton_error'),
-                                               bridge_build=message.get('build'))
+                                               bridge_build=message.get('build'),
+                                               sdk_version=message.get('sdk_version'),
+                                               retarget_backend=message.get('backend'))
                 elif message.get('kind')=='joint_command':
                     self.state['glove']['joint_command']=message.get('value')
                 elif message.get('kind')=='skeleton_pose':
@@ -215,6 +234,13 @@ class Devices:
                     self._record_skeleton(message.get('value'))
                 elif message.get('kind')=='calibration_state':
                     self.state['glove']['calibration_state']=message
+                    if message.get('phase') not in ('complete', 'reused'):
+                        self.state['glove'].pop('skeleton_pose', None)
+                        self.state['glove'].pop('joint_command', None)
+                elif message.get('kind')=='input_status':
+                    self.state['glove']['sdk_input']=message
+                elif message.get('kind')=='command_error':
+                    self.state['glove']['bridge_command_error']=message.get('message')
                 elif message.get('kind')=='error':
                     self.state['glove']['retargeting_status']='error: '+str(message.get('message',''))
         with self.lock:
@@ -248,6 +274,7 @@ class Devices:
             return
         with self.lock:
             glove = self.state['glove']
+            self.skeleton_history.append(record)
             glove['skeleton_recorded'] = int(glove.get('skeleton_recorded', 0)) + 1
             glove['skeleton_record_error'] = None
             if self.session and 'glove' in self.session.glove_streams:
@@ -269,23 +296,28 @@ class Devices:
                 timestamp=max(float(timestamp),self.retarget_timestamp+1e-6)
                 self.retarget_timestamp=timestamp
                 process.stdin.write(json.dumps({'kind':'frame','timestamp_sec':timestamp,
+                                                'hand_side': 'left' if emf.get('hand_side') == 1 else 'right',
                                                 'fingers':payload},separators=(',',':'))+'\n')
                 process.stdin.flush()
         except (BrokenPipeError,OSError):
             if not str(self.state['glove'].get('retargeting_status','')).startswith('error'):
                 self.state['glove']['retargeting_status']='stopped'
 
-    def _bridge_command(self, kind):
+    def _bridge_command(self, kind, **fields):
         p=self.retarget_process
         if p is None or p.stdin is None or p.poll() is not None: raise ValueError('external bridge 未运行')
         with self.retarget_lock:
-            p.stdin.write(json.dumps({'kind':kind})+'\n');p.stdin.flush()
+            p.stdin.write(json.dumps({'kind':kind, **fields})+'\n');p.stdin.flush()
 
     def start_qnbot_calibration(self):
         self._bridge_command('calibration_start');return {'ok':True}
 
-    def capture_qnbot_calibration(self):
-        self._bridge_command('calibration_capture');return {'ok':True}
+    def capture_qnbot_calibration(self, request_id=None):
+        if self.config.get('glove_protocol') == 'matrixhand_v1':
+            current = self.state['glove'].get('calibration_state', {})
+            if not request_id or request_id != current.get('request_id'):
+                raise ValueError('姿势提示已更新，请按当前页面重新确认')
+        self._bridge_command('calibration_capture', request_id=request_id);return {'ok':True}
 
     def cancel_qnbot_calibration(self):
         self._bridge_command('calibration_cancel');return {'ok':True}
@@ -336,6 +368,11 @@ class Devices:
             self.state[kind] = dict(connected=False, message='正在切换串口', frames=0)
             if kind == 'camera':
                 self.latest[:] = [None,None]
+                for history in self.world_camera_history:history.clear()
+                self.ego_imu_history.clear();self.ego_imu_raw_history.clear()
+                self.ego_imu_calibration={}
+                self.ego_imu_epoch+=1
+                self.ego_imu_counts=dict(quaternion=0,raw=0,invalid=0)
                 self.previews[:] = [None,None]
                 self.last_preview[:] = [0.,0.]
                 self.last_pose_ns = -1
@@ -370,7 +407,9 @@ class Devices:
             return None
         reserved={self.config.get(other+'_port_override') for other in self.serial_generation if other != kind}
         found=[p for p in ports if p.device not in reserved and
-               p.vid==self.config[kind+'_vid'] and p.pid==self.config[kind+'_pid']]
+               p.vid==self.config[kind+'_vid'] and p.pid==self.config[kind+'_pid']
+               and (not self.config.get(kind+'_usb_serial')
+                    or p.serial_number == self.config[kind+'_usb_serial'])]
         if len(found)>1:raise ValueError('发现多个匹配设备，请在实时录制中手动选择串口')
         return found[0] if found else None
 
@@ -391,8 +430,11 @@ class Devices:
                             selected=self.config.get(kind+'_port_override')
                             self.state[kind].update(connected=False,port=None,message=f'{selected} 未连接' if selected else '设备未连接')
                     self.stop.wait(2);continue
+                if kind != 'camera' and self.config.get('glove_protocol', 'qnbot_legacy') not in ('qnbot_legacy', 'matrixhand_v1'):
+                    raise ValueError('新版 MatrixHand 母板协议尚未接通：需要兼容本机的 SDK 或完整协议说明；旧版 548 字节解码不适用')
                 parser=VisioDecoder() if kind=='camera' else GloveDecoder()
-                link=serial.Serial(port=None,baudrate=115200,timeout=.03,write_timeout=.5)
+                baudrate = int(self.config.get(('camera' if kind == 'camera' else 'glove') + '_baudrate', 115200))
+                link=serial.Serial(port=None,baudrate=baudrate,timeout=.03,write_timeout=.5)
                 link.dtr=kind=='camera';link.rts=kind=='camera';link.port=port.device;link.open()
                 with self.lock:
                     if generation!=self.serial_generation[kind]:continue
@@ -430,6 +472,7 @@ class Devices:
                     with self.lock:
                         if generation!=self.serial_generation[kind]:break
                         self.state[kind]['frames']=parser.good;self.state[kind]['invalid_or_partial']=parser.bad
+                        if kind != 'camera': self.state[kind]['wire_protocol']=self.config.get('glove_protocol', 'qnbot_legacy')
                         self.state[kind]['rate_hz']=round(parser.good/max((mono-first_received)/1e9,.1),1)
                         if self.session:
                             why=self.session.limit_reason()
@@ -504,11 +547,30 @@ class Devices:
                 try:self.video_queues[cam].put_nowait((first(p,3,b''),msg,generation))
                 except queue.Full:
                     with self.lock:self.state['camera']['preview_queue_drops']=self.state['camera'].get('preview_queue_drops',0)+1
-            elif c['topic'].endswith('/quat'):
-                p=protobuf(msg.payload)
-                import struct
-                q=[struct.unpack('<d',first(p,i,b'\0'*8))[0] for i in range(1,5)]
-                with self.lock:self.state['camera']['imu_quaternion']=q
+            elif c['topic'].startswith('/ego/imu/0/'):
+                try:
+                    item=ego_imu.decode(c['topic'],c['schema'],msg.payload,msg.device_ns)
+                    if item is not None:
+                        with self.lock:
+                            if generation!=self.serial_generation[kind]:continue
+                            timing=dict(host_ns=msg.host_ns,host_mono_ns=msg.host_mono_ns,generation=generation)
+                            if item['kind']=='quaternion':
+                                if self.ego_imu_history and item['device_ns']<self.ego_imu_history[-1]['device_ns']-100_000_000:
+                                    self.ego_imu_epoch+=1
+                                    self.ego_imu_history.clear();self.ego_imu_raw_history.clear()
+                                if self.ego_imu_history and item['device_ns']<=self.ego_imu_history[-1]['device_ns']:
+                                    self.ego_imu_counts['invalid']+=1
+                                    continue
+                                self.ego_imu_history.append(dict(item,epoch=self.ego_imu_epoch,**timing))
+                                self.ego_imu_counts['quaternion']+=1
+                                self.state['camera']['imu_quaternion']=item['quaternion_xyzw']
+                                self.state['camera']['imu_device_ns']=item['device_ns']
+                            elif item['kind']=='raw':
+                                self.ego_imu_raw_history.extend(dict(sample,**timing) for sample in item['samples'])
+                                self.ego_imu_counts['raw']+=len(item['samples'])
+                            else:self.ego_imu_calibration=item
+                except (ValueError,TypeError,KeyError):
+                    with self.lock:self.ego_imu_counts['invalid']+=1
 
     def _video(self, cam):
         try:
@@ -533,6 +595,7 @@ class Devices:
                 with self.lock:
                     if generation!=self.serial_generation['camera']:break
                     self.latest[cam]=entry
+                    self.world_camera_history[cam].append(entry)
                     self.state['camera'][f'cam{cam}_shape']=[rgb.shape[1],rgb.shape[0]]
                 due=now-self.last_preview[cam]>1/self.config['preview_fps']
                 if cam==0 and self.state['pose'].get('model_ready'):
@@ -549,6 +612,11 @@ class Devices:
                         self.last_preview[cam]=now
 
     def _pose(self):
+        if not self.config.get('vision_pose_enabled', True):
+            with self.lock:
+                self.state['pose'] = dict(detected=False, model_ready=False, enabled=False,
+                                         message='cam0 视觉手部关键点已关闭；显示原始实时画面')
+            return
         detector=None
         try:
             detector=HandPose(self.config['hand'],
@@ -603,6 +671,7 @@ class Devices:
         return sites
 
     def _glove_frame(self, frame, host, mono, generation=None):
+        frame=glove_analysis_view(frame)
         decoded=decode_frame(frame)
         emf=decoded['emf']
         pressure=decoded['pressure']
@@ -699,6 +768,8 @@ class Devices:
                 'glove_identity':{'vid':s.get('vid'),'pid':s.get('pid'),'port':s.get('port'),
                                   'description':s.get('description')},
                 'glove_model_confirmed':False,
+                'glove_wire_protocol':self.config.get('glove_protocol', 'qnbot_legacy'),
+                'glove_analysis_layout':'legacy_qn_548_view',
                 'glove_imu_present':'unconfirmed',
                 'touch_channel_map_version':self.probe_map.get('version',0),
                 'touch_channel_labels_source':self.probe_map.get('source','unconfirmed'),

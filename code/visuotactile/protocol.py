@@ -6,6 +6,7 @@ import struct
 import time
 
 import numpy as np
+from . import matrixhand_protocol
 
 
 GLOVE_FRAME_SIZE = 548
@@ -23,12 +24,14 @@ GLOVE_HAND_SIDES = {0: 'right', 1: 'left'}
 
 def glove_side(frame):
     """Return the firmware side from an already validated glove frame."""
-    return GLOVE_HAND_SIDES.get(frame[EMF_OFFSET + 9])
+    return GLOVE_HAND_SIDES.get(_require_glove_frame(frame)[EMF_OFFSET + 9])
 
 
 def _require_glove_frame(frame: bytes | bytearray | memoryview) -> bytes:
     """Validate one complete QNBot frame and return it as immutable bytes."""
     raw = bytes(frame)
+    if raw.startswith(matrixhand_protocol.PREFIX):
+        return matrixhand_protocol.analysis_view(raw)
     if len(raw) != GLOVE_FRAME_SIZE:
         raise ValueError(f'QNBot frame must be {GLOVE_FRAME_SIZE} bytes, got {len(raw)}')
     if raw[:2] != GLOVE_HEADER:
@@ -211,25 +214,35 @@ class VisioDecoder:
         return messages
 
 
+def glove_analysis_view(frame):
+    """Validated analysis bytes; native MatrixHand wire bytes remain unchanged on disk."""
+    return _require_glove_frame(frame)
+
+
 class GloveDecoder:
     HEADER = GLOVE_HEADER
     def __init__(self):
         self.buffer = bytearray(); self.consumed = 0; self.good = 0; self.bad = 0
     def feed(self, data):
         self.buffer.extend(data); result = []
-        while len(self.buffer) >= 548:
+        while len(self.buffer) >= 7:
             i = self.buffer.find(self.HEADER)
             if i < 0:
                 n = len(self.buffer) - 5; del self.buffer[:n]; self.consumed += n; break
             if i:
                 del self.buffer[:i]; self.consumed += i
-            if len(self.buffer) < 548: break
-            f = bytes(self.buffer[:548])
+            if len(self.buffer) < 7: break
+            native = self.buffer.startswith(matrixhand_protocol.PREFIX)
+            size = struct.unpack_from('<H', self.buffer, 5)[0] + 2 if native else 548
+            if native and not 22 <= size <= matrixhand_protocol.MAX_FRAME:
+                del self.buffer[0]; self.consumed += 1; self.bad += 1; continue
+            if len(self.buffer) < size: break
+            f = bytes(self.buffer[:size])
             try:
                 _require_glove_frame(f)
             except ValueError:
                 del self.buffer[0]; self.consumed += 1; self.bad += 1; continue
-            del self.buffer[:548]; self.consumed += 548; self.good += 1
+            del self.buffer[:size]; self.consumed += size; self.good += 1
             result.append((f, self.consumed))
         return result
 

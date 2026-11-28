@@ -98,6 +98,13 @@ def workstation_config(config):
 
 
 def main():
+    # Short native CV calls release the GIL. A 5 ms Python switch quantum can
+    # delay each return behind serial/JSON threads; use a 0.5 ms live quantum.
+    sys.setswitchinterval(.0005)
+    # Eyes already run concurrently. Large nested OpenCV pools compete with
+    # capture, IMU and rendering and increase tail latency on this workstation.
+    import cv2
+    cv2.setNumThreads(2)
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, help='工作站配置，默认使用解压目录中的 capture.local.json')
     parser.add_argument('--port', type=int, default=8793)
