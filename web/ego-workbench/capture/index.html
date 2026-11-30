@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ego · 双目与手套采集</title><link rel="stylesheet" href="./style.css?v=capture-marker-panel-1"></head>
+<title>Ego · 双目与手套采集</title><link rel="stylesheet" href="./style.css?v=touch-profile-pick-1-player-1-recording-delete-1-review-layout-1-review-tools-1-pinned-replay-3-calib00-1-head-stereo-layout-1-timing-preview-1-record-marks-1"></head>
 <body>
 <nav id="standaloneLinks" class="capture-tools release-links" aria-label="工作台" hidden>
   <a href="/ego-capture/" aria-current="page">采集与处理</a>
@@ -14,7 +14,6 @@
     <button type="button" id="tabQuality" class="tab" data-tab="quality" role="tab" aria-controls="quality" aria-selected="false" tabindex="-1"><span aria-hidden="true">03</span>整理与验收</button>
     <button type="button" id="tabReview" class="tab" data-tab="review" role="tab" aria-controls="review" aria-selected="false" tabindex="-1"><span aria-hidden="true">04</span>选段与交接</button>
   </div>
-  <a href="./world.html" class="small">实时世界系</a>
   <span id="modeTag" class="tag">实时模式</span>
 </nav>
 <main>
@@ -45,72 +44,303 @@
 </details>
 
 <section id="live" class="page" aria-labelledby="liveTitle" hidden>
-<div class="section-heading live-heading"><h3 id="liveTitle" tabindex="-1">实时录制</h3>
-<div class="toolbar"><button type="button" id="liveOpenQr" class="small">同步二维码</button>
-<button type="button" id="liveRefreshSources" class="small">刷新设备</button>
-<button type="button" id="liveBackToDirectory" class="small">返回录制目录</button></div></div>
-<article class="card quick-record">
-<label>录制名称<input id="recordingName" maxlength="80" placeholder="录制 001" autocomplete="off"></label>
-<div class="record-buttons"><span id="recordTimer" class="record-timer" hidden>未录制</span>
-<button id="startRecord" class="primary record-cta" aria-describedby="recordReadiness" disabled>开始录制</button>
-<button id="stopRecord" class="primary record-cta" hidden disabled>停止并保存</button></div>
-<p id="recordReadiness" class="capture-readiness" role="status">正在检查录制设备…</p>
-<details id="liveRecordOptions" class="compact-details" hidden>
-<summary>录制选项</summary>
-<label id="contactCalibrationOption" class="check" hidden><input id="contactCalibrationEnabled" type="checkbox" checked>任务前后做视触校准</label>
+<div class="section-heading live-heading">
+<h3 id="liveTitle" tabindex="-1">实时录制</h3>
+<div class="toolbar">
+<button type="button" id="recordingWorldCalibration" class="small" aria-controls="recordingDevices" aria-expanded="false">设备与标定</button>
+<button type="button" id="liveOpenQr" class="small">同步二维码</button>
+<button type="button" id="liveBackToDirectory" class="small">录制目录</button>
+</div>
+<details class="link-diagnostics">
+  <summary>
+    <span class="status-strip">
+      <span class="live-status-item"><i id="cameraDot" aria-hidden="true"></i><span>双目</span><strong id="cameraStatus">检查连接…</strong></span>
+      <span class="live-status-item"><i id="gloveDot" aria-hidden="true"></i><span>手套</span><strong id="gloveStatus">检查连接…</strong></span>
+      <span class="live-status-item"><i id="poseDot" aria-hidden="true"></i><span>视觉识别</span><strong id="poseStatus">检查状态…</strong></span>
+      <span id="previewStale" class="tag hidden">预览过期</span>
+    </span>
+    <span class="live-diagnostics-action">设备诊断</span>
+    <span class="live-rate-summary">
+      <span class="live-rate-title" id="recordingUpdateRatesLabel">更新周期</span>
+      <span class="recording-rates" id="recordingUpdateRatesText" role="list" aria-labelledby="recordingUpdateRatesLabel"></span>
+    </span>
+  </summary>
+  <div class="live-diagnostics-panel">
+    <dl class="link-stats" id="linkStats">
+      <div>
+        <dt>双目</dt>
+        <dd><span id="camRate">— Hz</span> · <span id="camFrames">0</span> 帧 · <span id="camBad">0</span> 残帧／无效 · <span id="camBytes">—</span></dd>
+        <dd>本次录制 <span id="sessCam">—</span></dd>
+      </div>
+      <div>
+        <dt>左手套</dt>
+        <dd><span id="gloveRate">— Hz</span> · <span id="gloveFrames">0</span> 帧 · <span id="gloveBad">0</span> 残帧／无效 · <span id="gloveBytes">—</span></dd>
+        <dd>本次录制 <span id="sessGlove">—</span></dd>
+      </div>
+      <div>
+        <dt>校时与存储</dt>
+        <dd id="clockStatus">相机校时未发送</dd>
+        <dd>磁盘剩余 <span id="diskFree">—</span></dd>
+      </div>
+    </dl>
+    <div id="deviceReport" class="muted"></div>
+  </div>
 </details>
-<div id="liveContactCalibration" class="live-contact-calibration" hidden>
-<p id="liveContactPrompt" role="status"></p><button id="contactTaskBoundary" class="primary" type="button"></button>
+</div>
+<div class="recording-workspace">
+<div class="recording-visuals">
+<section class="recording-scene-canvas" aria-label="实时录制预览">
+<div id="recordingCameraBackdrop" hidden></div>
+<canvas id="recordingWorldCanvas" aria-label="Ego、EXO 与手部的实时坐标系"></canvas>
+<span id="recordingWorldBadge" hidden class="recording-scene-badge" data-state="waiting">等待定位</span>
+<div class="recording-scene-tools">
+<select id="recordingPrimaryCamera" aria-label="主画面" hidden><option value="0">CAM0</option><option value="1">CAM1</option></select>
+<label class="recording-camera-overlay" id="recordingCameraOverlayControl" hidden><input type="checkbox" id="recordingCameraOverlay" checked>腕部与骨架</label>
+<button type="button" id="recordingWorldFit" hidden class="small quiet">全景视图</button>
+</div>
+</section>
+<div class="live-camera-grid" aria-label="相机预览">
+<div class="camera-grid live-stereo" id="recordingStereoPreviews">
+<figure class="recording-feed" id="recordingCam0Feed"><img id="cam0" alt="头戴相机 CAM0 实时画面"><img id="recordingWorldEgo0" alt="CAM0 桌面板检测" hidden>
+<div id="empty0" class="empty">等待相机画面</div><figcaption><b id="recordingEye0">CAM0</b><span id="resolution0"></span></figcaption></figure>
+<figure class="recording-feed" id="recordingCam1Feed"><img id="cam1" alt="头戴相机 CAM1 实时画面"><img id="recordingWorldEgo1" alt="CAM1 桌面板检测" hidden>
+<div id="empty1" class="empty">等待相机画面</div><figcaption><b id="recordingEye1">CAM1</b><span id="resolution1"></span></figcaption></figure>
+</div>
+<div class="camera-grid recording-exo-pair" id="recordingWorldExoPair" hidden>
+<figure class="recording-feed"><img id="recordingWorldExoA" alt="固定 EXO 双目 A 画面"><figcaption><b>固定 EXO · A</b></figcaption></figure>
+<figure class="recording-feed"><img id="recordingWorldExoB" alt="固定 EXO 双目 B 画面"><figcaption><b>固定 EXO · B</b></figcaption></figure>
+</div>
+<div class="camera-grid live-exo" id="recordingWorldExoViews" hidden>
+<figure class="recording-feed" id="recordingExoFeed1" hidden>
+<img id="exoPreview1" alt="EXO 1 实时画面"><div id="exoEmpty1" class="empty"></div><figcaption><b>EXO 1</b><span id="exoStatus1"></span></figcaption></figure>
+<figure class="recording-feed" id="recordingExoFeed2" hidden>
+<img id="exoPreview2" alt="EXO 2 实时画面"><div id="exoEmpty2" class="empty"></div><figcaption><b>EXO 2</b><span id="exoStatus2"></span></figcaption></figure>
+<figure class="recording-feed" id="recordingExoFeed3" hidden>
+<img id="exoPreview3" alt="EXO 3 实时画面"><div id="exoEmpty3" class="empty"></div><figcaption><b>EXO 3</b><span id="exoStatus3"></span></figcaption></figure>
+</div></div></div>
+<aside class="recording-sidebar" aria-label="录制操作">
+<div class="recording-controls quick-record">
+<div class="recording-scene-status"><p id="recordingWorldStatus" role="status">等待采集服务</p>
+<span id="recordingWorldBoardCounts" hidden></span><span id="recordingWorldSource"></span><span id="recordingWorldAssist" hidden></span><span id="recordingWristTracking" hidden></span></div>
+<label class="recording-name">录制名称<input id="recordingName" maxlength="80" placeholder="录制 001" autocomplete="off"></label>
+<div class="record-buttons"><span id="recordTimer" class="record-timer" hidden>未录制</span>
+<button type="button" id="recordToggle" class="primary record-cta" aria-describedby="recordReadiness" disabled>开始录制</button></div>
+<p id="recordReadiness" class="capture-readiness" role="status">正在检查录制设备…</p>
+<div id="recordControls" class="record-controls" hidden>
+  <div class="record-action-row">
+    <button id="recordPause" type="button">暂停</button>
+    <button id="recordMark" type="button">标记</button>
+    <button id="recordMarkEnd" type="button" hidden>结束区间</button>
+  </div>
+  <details id="recordMarkOptions" class="record-mark-options">
+    <summary>标签（可选）</summary>
+    <input id="recordMarkLabel" maxlength="80" aria-label="录制标记标签" placeholder="例如 拿起杯子">
+  </details>
+  <p id="recordMarkStatus" class="muted" role="status"></p>
 </div>
 <p id="recordingInfo" class="muted" role="status"></p>
-</article>
-<p id="liveSourceError" class="muted" role="status" hidden></p>
-<div class="live-camera-grid">
-<div class="camera-grid live-stereo">
-<article class="card camera-source">
-<div class="card-title"><h2>头戴双目 · CAM 0</h2><span id="resolution0" class="tag">—</span></div>
-<figure class="feed"><img id="cam0" alt="头戴相机 CAM 0 实时画面"><div id="empty0" class="empty">等待相机画面</div></figure>
-<label>双目串口<select data-capture-serial="camera" aria-label="头戴 CAM 0 双目串口" disabled><option value="">自动识别</option></select></label>
-</article>
-<article class="card camera-source">
-<div class="card-title"><h2>头戴双目 · CAM 1</h2><span id="resolution1" class="tag">—</span></div>
-<figure class="feed"><img id="cam1" alt="头戴相机 CAM 1 实时画面"><div id="empty1" class="empty">等待相机画面</div></figure>
-<label>双目串口<select data-capture-serial="camera" aria-label="头戴 CAM 1 双目串口" disabled><option value="">自动识别</option></select></label>
-</article></div>
-<details class="card live-exo-settings"><summary>实时 EXO 相机</summary>
-<div class="camera-grid live-exo">
-<article class="card camera-source">
-<div class="card-title"><h2>EXO 1</h2><span id="exoStatus1" class="tag">未使用</span></div>
-<figure class="feed"><img id="exoPreview1" alt="EXO 1 实时画面"><div id="exoEmpty1" class="empty">选择相机后预览</div></figure>
-<label>视频来源<select data-capture-exo="exo1" aria-label="EXO 1 视频来源" disabled><option value="">不使用</option></select></label>
-</article>
-<article class="card camera-source">
-<div class="card-title"><h2>EXO 2</h2><span id="exoStatus2" class="tag">未使用</span></div>
-<figure class="feed"><img id="exoPreview2" alt="EXO 2 实时画面"><div id="exoEmpty2" class="empty">选择相机后预览</div></figure>
-<label>视频来源<select data-capture-exo="exo2" aria-label="EXO 2 视频来源" disabled><option value="">不使用</option></select></label>
-</article>
-<article class="card camera-source">
-<div class="card-title"><h2>EXO 3</h2><span id="exoStatus3" class="tag">未使用</span></div>
-<figure class="feed"><img id="exoPreview3" alt="EXO 3 实时画面"><div id="exoEmpty3" class="empty">选择相机后预览</div></figure>
-<label>视频来源<select data-capture-exo="exo3" aria-label="EXO 3 视频来源" disabled><option value="">不使用</option></select></label>
-</article></div></details>
+<details class="recording-segments" open><summary>动作分段<span id="guidedProgress" class="muted"></span></summary>
+<div class="guided-card" id="guidedCapture">
+<div id="behaviorPresets" class="behavior-presets" role="group" aria-label="添加待录行为"></div>
+<div class="behavior-track" id="behaviorTrack" role="group" aria-label="本次录制的行为顺序" tabindex="0">
+<div id="behaviorPast" class="behavior-cells"></div><div id="behaviorDrafts" class="behavior-cells"></div>
 </div>
-<article class="card quick-glove">
-<div><h2>左手手套</h2><p id="gloveLiveStatus" class="muted">等待手套数据</p></div>
-<div class="glove-preview" aria-hidden="true"><canvas id="gloveRawPreview" width="230" height="120"></canvas></div>
-<label>左手串口<select data-capture-serial="glove" aria-label="左手手套串口" disabled><option value="">自动识别</option></select></label>
-</article>
-<article class="card quick-glove">
-<div><h2>右手手套</h2><p id="gloveRightLiveStatus" class="muted">选择右手串口后连接</p></div>
-<div class="glove-preview" aria-hidden="true"><canvas id="gloveRightRawPreview" width="230" height="120"></canvas></div>
-<label>右手串口<select data-capture-serial="glove_right" aria-label="右手手套串口" disabled><option value="">不使用</option></select></label>
-</article>
-<details class="card live-qr" id="liveQrPanel"><summary>同步二维码</summary>
+<div class="behavior-footer"><span id="guidedStatus" class="muted" role="status"></span><span id="behaviorDrop" hidden>拖到这里开始一段</span></div>
+</div>
+</details>
+</div>
+<div class="recording-vision">
+<div class="recording-checks" role="group" aria-label="视觉手部识别">
+<span>视觉手部识别</span>
+<label><input type="checkbox" id="liveVisionLeft" disabled>左手</label>
+<label><input type="checkbox" id="liveVisionRight" disabled>右手</label>
+</div>
+<label class="check live-vision-overlay" title="在 CAM0 画面上显示视觉识别的手指关节与连线">
+<input id="livePoseOverlay" type="checkbox" disabled>CAM0 手部关键点
+</label>
+</div>
+<div class="recording-gloves" aria-label="手套设备">
+<p id="recordingGloveProtocol" class="muted" hidden></p>
+<div class="quick-glove"><div><h2>左手</h2><p id="gloveLiveStatus" class="muted">等待手套数据</p></div>
+<div class="glove-preview" aria-hidden="true"><canvas id="gloveRawPreview" width="230" height="120"></canvas></div></div>
+<div class="quick-glove"><div><h2>右手</h2><p id="gloveRightLiveStatus" class="muted">选择右手串口后连接</p></div>
+<div class="glove-preview" aria-hidden="true"><canvas id="gloveRightRawPreview" width="230" height="120"></canvas></div></div>
+</div></aside></div>
+<details class="recording-fold" id="recordingDevices"><summary>设备与标定</summary>
+<div class="recording-section-head"><h4>视频与手套来源</h4><button type="button" id="liveRefreshSources" class="small">刷新设备</button></div>
+<div class="recording-source-grid">
+<label>Ego 双目串口<select data-capture-serial="camera" disabled><option value="">自动识别</option></select></label>
+<label>左手串口<select data-capture-serial="glove" disabled><option value="">自动识别</option></select></label>
+<label>右手串口<select data-capture-serial="glove_right" disabled><option value="">不使用</option></select></label>
+<label>EXO 1<select data-capture-exo="exo1" disabled><option value="">不使用</option></select></label>
+<label>EXO 2<select data-capture-exo="exo2" disabled><option value="">不使用</option></select></label>
+<label>EXO 3<select data-capture-exo="exo3" disabled><option value="">不使用</option></select></label>
+</div>
+<p id="liveSourceError" class="muted" role="status" hidden></p>
+<p id="recordingEgoCalibrationStatus" class="recording-metric-text" role="status"></p>
+<details class="recording-subfold"><summary>桌面标定板</summary>
+<div class="recording-world-origin-tools">
+<form id="recordingWorldSquareControl">
+<label>ChArUco 格长（mm）
+<input type="number" id="recordingWorldSquare" min="5" max="100" step="0.01" value="25" required></label>
+<button type="submit" class="small" id="recordingWorldSaveSquare" disabled>保存格长</button>
+</form>
+<form id="recordingBoardHeightControl">
+<label>标定板高出桌面（mm）
+<input type="number" id="recordingBoardHeight" min="0" max="50" step="0.1" required></label>
+<button type="button" class="small" data-board-height="5.9">iPad 5.9</button>
+<button type="button" class="small" data-board-height="0">平铺打印板 0</button>
+<button type="submit" class="small" id="recordingBoardHeightSave" disabled>保存高度</button>
+<small class="muted">世界系 z=0 在板面；之后每条新录制在开始时记下这个高度，01 交付给 02 作为桌面位置。</small>
+</form>
+<button type="button" id="recordingWorldDetection" class="small" aria-pressed="false" hidden>显示左右眼角点</button>
+</div>
+<p id="recordingWorldSettingsStatus" class="recording-world-settings-status" role="status"></p>
+</details>
+<section id="recordingMonoProfiles" class="recording-mono-profiles" aria-labelledby="recordingMonoTitle">
+<div class="recording-section-head"><h4 id="recordingMonoTitle">单目 EXO 内参</h4>
+<button type="button" id="recordingOpenExoCalibration" class="small">到 00 添加或计算内参</button></div>
+<div id="recordingMonoList" class="recording-source-grid"></div>
+<p id="recordingMonoStatus" class="recording-metric-text" role="status" hidden></p>
+</section>
+<details class="recording-subfold" id="recordingFixedStereo"><summary>固定 EXO 合帧双目标定（选用）</summary>
+<p id="recordingFixedInputInfo" class="recording-metric-text"></p>
+<form id="recordingFixedConfig">
+<fieldset id="recordingFixedFields" disabled>
+<legend>固定 EXO 双目与桌面标定</legend>
+<div class="recording-source-grid">
+<label>手部定位相机<select id="recordingFixedCamera"><option value="exo1">EXO 1</option><option value="exo2">EXO 2</option><option value="exo3">EXO 3</option></select></label>
+<label>固定 EXO 双目档案<select id="recordingFixedProfile"><option value="">暂无固定 EXO 双目档案</option></select></label>
+<label>共用 ChArUco 格长（mm）<input id="recordingFixedSquare" type="number" readonly></label>
+</div>
+<div class="recording-checks">
+<label class="check"><input type="checkbox" id="recordingFixedConfirmed">已核对 8×5 ChArUco 板与实测格长</label>
+<label class="check"><input type="checkbox" id="recordingFixedEgo">头戴桌面板定位与检测预览</label>
+<label class="check"><input type="checkbox" id="recordingFixedImu" aria-describedby="recordingFixedImuStatus">IMU 朝向辅助</label>
+</div>
+<p id="recordingFixedImuStatus" class="recording-metric-text" role="status"></p>
+<details class="recording-subfold"><summary>手背标定块与手骨架</summary>
+<div class="recording-source-grid">
+<label>手套<select id="recordingFixedHand"><option value="left">左手</option><option value="right">右手</option></select></label>
+<label>骨架定位<select id="recordingFixedMount"><option value="disabled">仅标定块</option><option value="rough_preview">粗量预览</option><option value="confirmed">安装已核实</option></select></label>
+<label>标签坐标系<select id="recordingFixedMarker"><option value="block_local">标定块坐标</option><option value="wrist_local">SDK 腕坐标</option></select></label>
+</div>
+<div id="recordingFixedTransform" class="recording-transform">
+<div class="recording-source-grid">
+<label>X（mm）<input id="recordingFixedX" type="number" step="any"></label>
+<label>Y（mm）<input id="recordingFixedY" type="number" step="any"></label>
+<label>Z（mm）<input id="recordingFixedZ" type="number" step="any"></label>
+<label>绕 X（°）<input id="recordingFixedRx" type="number" step="any"></label>
+<label>绕 Y（°）<input id="recordingFixedRy" type="number" step="any"></label>
+<label>绕 Z（°）<input id="recordingFixedRz" type="number" step="any"></label>
+</div>
+<p class="muted">位置取壳体底面中心在 SDK 腕坐标中的偏移，旋转按固定轴 X、Y、Z 依次应用。</p>
+</div>
+<div class="recording-source-grid recording-mount-options">
+<label>安装说明<input id="recordingFixedMountNote" maxlength="1000" placeholder="粗量预览需注明测量与假设"></label>
+<label>EXO 手套时间校正（ms）<input id="recordingFixedOffset" type="number" min="-1000" max="1000" step="any" required></label>
+</div>
+</details>
+<details class="recording-subfold"><summary>标签几何与完整配置</summary>
+<textarea id="recordingFixedJson" rows="9" spellcheck="false" aria-label="完整世界系配置 JSON"></textarea>
+<button type="button" id="recordingFixedLoadJson" class="small">从 JSON 填入</button>
+</details>
+<div class="recording-actions"><button type="submit" id="recordingFixedSave" class="primary small">保存并应用</button></div>
+</fieldset>
+</form>
+<div class="recording-actions" id="recordingFixedActions" role="group" aria-label="双目标定操作">
+<button type="button" class="small" data-fixed-action="collect" disabled>采集标定画面</button>
+<button type="button" class="small" data-fixed-action="stop" disabled>停止采集</button>
+<button type="button" class="small" data-fixed-action="fit" disabled>计算双目标定</button>
+<button type="button" class="small" data-fixed-action="anchor" disabled>锁定桌面</button>
+<button type="button" class="small quiet" data-fixed-action="clear_anchor" disabled>清除锁定</button>
+</div>
+<p id="recordingFixedStatus" class="recording-metric-text" role="status">等待读取固定 EXO</p>
+<p id="recordingFixedFeedback" class="recording-metric-text" role="status"></p>
+</details>
+<details class="recording-subfold" id="recordingWorldDiagnostics"><summary>定位与同步诊断</summary>
+<div class="recording-diagnostics"><p id="recordingWorldDetails"></p><p id="recordingFixedMetrics"></p></div>
+<p class="muted">首次用 IMU 时缓慢转头、点头。丢失视觉时仅短时更新朝向，平移仍待视觉定位。</p>
+</details>
+</details>
+<details class="recording-fold" id="recordingTools" open><summary>录制工具</summary>
+<details class="recording-subfold" id="liveWristPanel">
+<summary>腕部标定辅助</summary>
+<div class="wrist-editor">
+<div class="wrist-editor-view">
+
+<canvas id="liveWristOverlay" width="720" height="405" aria-label="CAM0 同帧核验，显示标签、腕部坐标与手套骨架" hidden></canvas>
+<div class="wrist-editor-legend"><span id="liveWristPreviewStatus" role="status">点击开始校正后显示实时画面</span>
+<span class="wrist-pose-legend" id="liveWristPoseLegend" hidden><span>白虚线 · 已保存</span><span>青实线 · 调整后</span></span></div>
+</div>
+<div class="wrist-editor-controls">
+<label>标定档案<select id="liveWristProfile"></select></label>
+<div class="wrist-label-select">
+<label>编辑标签<select id="liveWristMarker"></select></label>
+<button type="button" class="small" id="liveWristAdd" aria-controls="liveWristAddForm" aria-expanded="false" disabled>新增标签</button>
+</div>
+<form id="liveWristAddForm" class="wrist-add-form" hidden>
+<label>AprilTag ID<input id="liveWristAddId" type="number" min="0" step="1" required></label>
+<label>黑框边长（mm）<input id="liveWristAddSize" type="number" min="5" max="500" step="any" required></label>
+<button type="submit" class="small">加入</button>
+</form>
+<fieldset id="liveWristFields" disabled><legend>整组安装参数</legend>
+<div class="wrist-editor-values">
+<label>X · 手背（mm）<input type="number" step="any" min="-500" max="500" required></label>
+<label>Y · 拇指（mm）<input type="number" step="any" min="-500" max="500" required></label>
+<label>Z · 指尖（mm）<input type="number" step="any" min="-500" max="500" required></label>
+<label>绕 X（°）<input type="number" step="any" min="-360" max="360" required></label>
+<label>绕 Y（°）<input type="number" step="any" min="-360" max="360" required></label>
+<label>绕 Z（°）<input type="number" step="any" min="-360" max="360" required></label>
+<label>黑框边长（mm）<input type="number" step="any" min="5" max="500" required></label>
+</div>
+</fieldset>
+<div class="wrist-assist-actions wrist-align-actions">
+<button type="button" id="liveWristAlignFrame" class="primary wrist-align-start" aria-describedby="liveWristAlignStatus" disabled>开始校正标签关系</button>
+<button type="button" id="liveWristMountStart" class="wrist-align-start" aria-describedby="liveWristMountHint" disabled>开始校正安装位置</button>
+<button type="button" id="liveWristRetryProfile" class="small quiet" hidden>重试读取档案</button>
+</div>
+<p id="liveWristAlignBlocker" class="recording-metric-text" role="status" hidden></p>
+<p id="liveWristAlignStatus" class="recording-metric-text" role="status"></p>
+<p id="liveWristMountHint" class="recording-metric-text" hidden>让相机看清任一标签，然后调整 X、Y、Z 或旋转。整组偏移同步更新。</p>
+<div class="wrist-assist-actions wrist-save-actions">
+<button type="button" id="liveWristSave" class="small primary" disabled>保存并启用</button>
+<button type="button" id="liveWristReset" class="small quiet" disabled>撤销未保存修改</button>
+<button type="button" id="liveWristArchive" class="small quiet">档案列表</button>
+</div>
+<p id="liveWristStatus" role="status" class="recording-metric-text"></p>
+</div>
+</div>
+<div class="wrist-checks">
+<section aria-labelledby="wristTagCheckTitle">
+<div class="wrist-section-heading"><h4 id="wristTagCheckTitle">标签读数</h4><span id="liveWristCoverage" class="muted"></span></div>
+<div class="wrist-check-table"><table>
+<thead><tr><th scope="col">标签</th><th scope="col">CAM0</th><th scope="col">CAM1</th><th scope="col">当前位姿</th><th scope="col">本轮读到</th></tr></thead>
+<tbody id="liveWristTagRows"></tbody></table></div>
+</section>
+<section id="liveWristGraph" aria-labelledby="wristGraphTitle" hidden>
+<div class="wrist-section-heading"><h4 id="wristGraphTitle">标签关系</h4><span id="liveWristGraphCoverage" class="muted"></span></div>
+<p id="liveWristGraphHint" class="muted" role="status"></p>
+<div class="wrist-check-table"><table>
+<thead><tr><th scope="col">标签对</th><th scope="col">拟合样本</th><th scope="col">核验样本</th><th scope="col">留出误差 · 校正前 → 校正后</th></tr></thead>
+<tbody id="liveWristGraphRows"></tbody></table></div>
+</section>
+<section aria-labelledby="wristAgreementTitle">
+<div class="wrist-section-heading"><h4 id="wristAgreementTitle">同帧腕部位姿</h4><span id="liveWristPairCoverage" class="muted"></span></div>
+<p id="liveWristPairEmpty" class="muted">同时看见两枚标签后比较腕部位置和角度。</p>
+<div class="wrist-check-table" id="liveWristPairTable" hidden><table>
+<thead><tr><th scope="col">标签对</th><th scope="col" id="liveWristPairBefore">已保存</th><th scope="col">调整后</th><th scope="col" id="liveWristPairThreshold">双目核验</th><th scope="col">证据</th></tr></thead>
+<tbody id="liveWristPairRows"></tbody></table></div>
+</section>
+</div>
+</details>
+<details class="recording-subfold live-qr" id="liveQrPanel"><summary>同步二维码</summary>
 <div class="card-title"><div class="qr-actions">
 <button id="toggleLiveQr" type="button" class="small" aria-controls="liveQrBody" aria-expanded="true">收起</button>
 <button id="enlargeLiveQr" type="button" class="small quiet" disabled>放大</button>
 </div></div>
 <p id="phoneQrSetup" class="muted">手机连到和电脑相同的 Wi-Fi，打开下方地址。把手机放在标定板旁，让各路相机拍同一个持续更新的二维码。</p>
+<div class="phone-page"><p><button type="button" class="small phone-page-open">打开同步二维码 / 标定板页面</button> <span class="muted phone-page-status" role="status"></span></p><div class="phone-page-out" hidden></div></div>
 <div id="phoneQrLinkRow" class="directory-path" hidden><a id="phoneQrLink" target="_blank" rel="noopener"></a><button type="button" class="small quiet" data-copy-text="phoneQrLink">复制手机地址</button></div>
 <p id="phoneQrMissing" class="muted">还没有手机地址。若已启动独立二维码服务，在下方填写它的局域网地址。</p>
 <details id="phoneQrSettings" class="compact-details"><summary>设置手机地址</summary>
@@ -130,82 +360,22 @@
 <div id="liveQrDialogBody" class="qr-display-slot"></div>
 </dialog>
 </details>
-<details class="card live-more" id="liveMore"><summary>更多录制工具</summary>
-<div class="status-strip">
-<div><i id="cameraDot"></i><span>双目相机</span><strong id="cameraStatus">检查连接…</strong></div>
-<div><i id="gloveDot"></i><span>手套</span><strong id="gloveStatus">检查连接…</strong></div>
-<div><i id="poseDot"></i><span>手部姿态</span><strong id="poseStatus">模型启动中…</strong></div></div>
-<details class="compact-details"><summary>分项录制与研究标记</summary>
-<div class="form-grid">
-<label>物体编号<input id="objectId" maxlength="64" placeholder="例如 cup_01" required></label>
-<label>场景编号<input id="sceneId" value="scene_001" maxlength="64" required></label>
-<label>材质<select id="material"><option value="unknown" selected>未确认</option><option value="foam">泡沫</option><option value="transparent">透明</option><option value="opaque">不透明参照</option><option value="other">其他</option></select></label>
-<label>数据划分<select id="split"><option value="train">训练集</option><option value="val">验证集 · 另一物体</option><option value="test">测试集 · 再一个物体</option></select></label>
-</div>
-
-<div class="toolbar"><button id="startDetailedRecord" type="button" class="small" disabled>按研究设置开始</button></div>
-<button id="startUnlimitedRecord" type="button" class="small" disabled>不限额录制</button>
-<p class="muted">仅长时实验使用。跳过会话时长、大小和可用空间检查。</p>
-
-<div class="markers"><button id="contactMarker" class="small quiet">标记接触</button>
-<button id="releaseMarker" class="small quiet">标记松开</button>
-<span>标记供复查定位</span></div>
-
-</details>
-<article class="camera-diagnostics">
-<div class="toolbar"><span id="previewStale" class="tag hidden">预览数据过期</span>
-<button id="replay" class="small quiet">历史回放</button>
-<button id="liveMode" class="small quiet">返回实时</button></div>
-<section class="live-hand pose-card"><div class="card-title"><h2>实时手套骨架与触觉</h2><div class="status-tags"><span id="emfPoseTag" class="tag soft">—</span><span id="retargetStatus" class="tag">等待 SDK</span></div></div><div class="hand-controls"><label class="number-label"><input type="checkbox" id="handTactileToggle" checked> EMF 图层</label><label class="number-label"><input type="checkbox" id="handPressureToggle" checked> 触觉点</label><span id="handFrameTag" class="tag soft">wrist_local</span></div><div id="handCamBanner" class="hand-banner hidden"></div><div class="hand-view"><div class="hand-stage"><canvas id="handSkeletonCanvas" width="920" height="1080" aria-label="25 点手部骨骼三维可视化"></canvas></div><div class="hand-side"><div class="hand-legend" id="handLegend"></div><div class="hand-readout" id="handReadout">等待 25 点骨骼数据。</div><p class="hand-hint">拖拽旋转 · 滚轮缩放 · 双击复位。压感图层显示原始计数，绘制圆垫需要静置基线。</p>
+<details class="recording-subfold live-more" id="liveMore"><summary>手套骨架与触觉</summary>
+<section class="live-hand pose-card"><div class="card-title"><h2>实时手套骨架</h2><div class="status-tags"><label class="touch-profile-pick" title="录制开始时把所选的触觉映射标定档写进这条录制；01 交付只读这条绑定">标定档 <select id="liveTouchProfile" aria-label="录制使用的触觉映射标定档"><option value="">最新</option></select></label><label class="touch-profile-pick" title="录制开始时把所选的头戴双目标定档版本写进这条录制；01 交付只读这条绑定">双目 <select id="liveHeadStereoProfile" aria-label="录制使用的头戴双目标定档"><option value="">最新</option></select></label><span id="emfPoseTag" class="tag soft">—</span><span id="retargetStatus" class="tag">等待 SDK</span></div></div><div class="hand-controls"><label class="number-label"><input type="checkbox" id="handTactileToggle" checked> EMF 图层</label><label class="number-label"><input type="checkbox" id="handPressureToggle" checked> 触觉点</label><span id="handFrameTag" class="tag soft">wrist_local</span></div><div id="handCamBanner" class="hand-banner hidden"></div><div class="hand-view"><div class="hand-stage"><canvas id="handSkeletonCanvas" width="920" height="1080" aria-label="25 点手部骨骼三维可视化"></canvas></div><div class="hand-side"><div class="hand-legend" id="handLegend"></div><div class="hand-readout" id="handReadout">等待 25 点骨骼数据。</div><p class="hand-hint">拖拽旋转 · 滚轮缩放 · 双击复位。压感图层显示原始计数，绘制圆垫需要静置基线。</p>
 <details class="compact-details"><summary>触觉图层说明</summary><p class="hand-hint">骨架是手套 SDK 输出的腕部局部姿态。EMF 图层显示各指响应，触觉点按原始压感计数显示强弱。点位按传感器分区近似铺在手上。采集静置基线后可显示相对基线的变化。</p></details></div></div><div id="emfPoseGrid" class="pose-grid"><span class="muted">等待有效手套帧。</span></div><p id="skeletonStatus" class="muted">25 点骨骼：等待 SDK。</p><details class="compact-details"><summary>24 个关节角与 25 点坐标（数值）</summary><div id="jointCommandGrid" class="joint-grid"><span class="muted">等待官方关节角输出。</span></div></details></section>
-<details class="link-diagnostics">
-  <summary><strong>设备诊断与链路统计</strong><span id="modeBadge" class="tag soft">实时</span></summary>
-  <dl class="link-stats" id="linkStats">
-    <div><dt>相机帧</dt><dd id="camFrames">0</dd></div>
-    <div><dt>相机无效／残帧</dt><dd id="camBad">0</dd></div>
-    <div><dt>相机速率</dt><dd id="camRate">— Hz</dd></div>
-    <div><dt>相机字节</dt><dd id="camBytes">0</dd></div>
-    <div><dt>手套帧</dt><dd id="gloveFrames">0</dd></div>
-    <div><dt>手套无效／残帧</dt><dd id="gloveBad">0</dd></div>
-    <div><dt>手套速率</dt><dd id="gloveRate">— Hz</dd></div>
-    <div><dt>手套字节</dt><dd id="gloveBytes">0</dd></div>
-    <div><dt>本次录制 · 相机</dt><dd id="sessCam">—</dd></div>
-    <div><dt>本次录制 · 手套</dt><dd id="sessGlove">—</dd></div>
-    <div><dt>磁盘剩余</dt><dd id="diskFree">—</dd></div>
-  </dl>
-  <p class="muted">帧、速率和字节从设备连接起算。本次录制的增量随会话保存。</p>
-  <p class="muted" id="clockStatus">相机校时：未发送。视触时间对应仍未验证。</p>
-  <div id="deviceReport" class="muted"></div>
-  <p class="muted">串口双路 HEVC 采用 COBS 与 protobuf 协议。</p>
-</details>
 
-</article>
-<div class="bottom-grid">
-<article class="card">
-<div class="card-title"><h2>实时触觉监测</h2><span id="touchStale" class="tag hidden">触觉数据过期</span><span id="touchBadge" class="tag">等待数据</span></div>
+<section class="recording-touch">
+<div class="card-title"><h2>触觉监测</h2><span id="touchStale" class="tag hidden">触觉数据过期</span><span id="touchBadge" class="tag">等待数据</span></div>
 <p class="chart-label">最近的触觉响应 · 原始计数</p><canvas id="touchCanvas" width="900" height="160" aria-label="触觉原始响应随时间变化"></canvas>
 <div class="raw-tactile-grid"><div><p class="chart-label">23 × 20 原始压感网格</p><canvas id="pressureCanvas" width="460" height="300" aria-label="23乘20压感原始网格"></canvas>
 </div><div><p class="chart-label">手套原始传感器值</p><canvas id="sensorCanvas" width="360" height="110" aria-label="手套传感器原始值"></canvas></div></div>
 <div class="touch-controls"><button id="baseline">采集静置基线 · 3 秒</button>
-<span id="touchValue" class="muted">原始相对值，尚未换算为压力</span><span id="pressureValue" class="muted">压感网格等待数据</span></div>
+<span id="touchValue" class="muted">原始触觉计数</span><span id="pressureValue" class="muted">压感网格等待数据</span></div>
 <p id="sensorSummary" class="muted">等待手套触觉通道数据…</p>
-<details><summary>数据含义与局限</summary><p>界面显示配置选定的字节通道原始值（按 2026-09-17 探针证据分组到各手指位点；位点分组尚未由操作员显式确认）。基线为相对响应，不是压力标定。「采集静置基线 · 3 秒」同时保存接触字节的逐字节中位数与 23×20 压感网格的逐格中位数（后者是触觉点图层的静置零点；缺失时该图层不画接触圆垫）。原始计数无单位、无标定曲线，两者都不是压力。手套型号与协议以当前工作站配置及设备诊断为准；USB 标识本身不能确认手套布局或 IMU。</p></details>
-</article>
-<article class="card guided-card" id="guidedCapture" aria-label="单次时间轴分项采集">
-<div class="card-title"><h2>单次时间轴 · 分项采集</h2><span id="guidedProgress" class="tag">准备中</span></div>
-<label class="guided-source">分项时间轴<select id="guidedSource"><option value="">新建时间轴</option></select></label>
-<p id="guidedObjectHint" class="muted">一条时间轴使用同一个交互物体，可连续采集多段操作并为每段填写标签。</p>
-<div id="guidedGroups" class="guided-groups" role="group" aria-label="采集分组"></div>
-<div id="guidedStatus" class="guided-status" role="status" aria-live="polite">正在读取采集任务…</div>
-<div id="guidedRows" class="guided-rows"></div>
-<div class="toolbar guided-actions"><button id="guidedFinish" class="primary" disabled>■ 保存整条时间轴</button><button id="guidedNew" class="small" disabled>新建下一条时间轴</button><button id="guidedUndo" class="small hidden">撤销移除</button></div>
-<div id="guidedSelected" class="muted" role="status"></div>
-<button id="guidedReview" type="button" class="small" disabled>复查所选片段</button>
-<div id="guidedTimeline" class="guided-timeline" aria-label="已录制任务片段"></div>
-<p id="guidedSession" class="muted"></p>
-<details><summary>分项采集说明</summary><p class="muted">分项之间仍持续录制。选择一种类型并填写标签，开始与结束只标记本段时间；采集完多段后再保存整条时间轴。</p><p class="muted">参考分段按需要录，主要时间用于采集实际操作。成功和失败都可以保留为独立分段。</p></details>
-</article>
-</div>
+</section>
+</details>
+
+
 </details>
 </section>
 
@@ -224,10 +394,11 @@
   <h3 id="qcStatus" role="status">待整理</h3>
   <p id="qualityIntakeSummary" class="muted"></p>
   <p id="qcJobMessage" class="qc-message muted" role="status"></p>
+  <dl id="qcStages" class="qc-stages" aria-label="整理进度" hidden></dl>
 </div>
 <div class="qc-actions">
   <button type="button" id="closeQuality" class="small quiet">返回复核</button>
-  <div id="qcPrimaryAction"><button type="button" id="process" class="primary record-cta">开始整理</button></div>
+  <div id="qcPrimaryAction" class="toolbar"><button type="button" id="process" class="primary record-cta">开始整理</button><button type="button" id="cancelQc" class="danger" hidden>取消整理</button></div>
   <button type="button" id="qualityOpenReview" class="primary record-cta" hidden disabled>去选段</button>
 </div>
 </article>
@@ -246,6 +417,15 @@
 <div class="card-title"><h3>本次录制使用的标定</h3></div>
 <p class="muted">整理使用保存录制时记录的参数和触觉基线。设备的重新标定入口在 00。</p>
 <dl id="qcOriginalSetup" class="qc-facts"></dl>
+<section id="qcParameters" class="qc-parameters">
+<h4>可修改参数</h4>
+<p class="muted">改完先看下方的差异，再「确认更改并重新整理」：只重写受影响的片段交付，下游结果会显示为过期。</p>
+<div id="qcParamFields" class="qc-param-fields"></div>
+<div id="qcParamDiff" class="muted"></div>
+<div class="toolbar"><button type="button" id="qcParamApply" class="small" disabled>确认更改并重新整理</button><button type="button" id="qcParamDiscard" class="small" disabled>放弃更改</button></div>
+<div id="qcParamConfirm" hidden></div>
+<p id="qcParamStatus" class="muted" role="status"></p>
+</section>
 <div class="toolbar"><button type="button" id="openDeviceCalibration" class="small">去 00 标定设备</button></div>
 </article>
 <article class="card">
@@ -265,58 +445,115 @@
 <label>录制会话<select id="reviewSession"></select></label></div>
 <p id="reviewEmpty" class="card muted">从上方选择一条录制。</p>
 <button id="reviewStartQuality" type="button" class="primary" hidden>去 03 整理与验收</button>
+<details id="behaviorArchive" class="card" open hidden><summary id="behaviorArchiveTitle">本次录制的行为分段</summary>
+<div id="archiveCells" class="behavior-track" role="group" aria-label="已保存的行为分段"></div>
+<form id="archiveEdit" class="toolbar" hidden>
+<label>行为 ID<input id="archiveLabel" maxlength="64"></label>
+<label>结果<select id="archiveOutcome"><option value="">待标注</option><option value="success">成功</option><option value="failed">失败</option><option value="incomplete">未完成</option></select></label>
+<button type="submit" class="small">保存标注</button><button type="button" id="archiveRemove" class="small quiet">移除分段</button>
+</form>
+<button type="button" id="archiveUndo" class="small quiet" hidden>撤销移除</button><span id="archiveStatus" class="muted" role="status"></span>
+</details>
 <div id="reviewContent" hidden>
 <div class="review-layout">
-<article class="card review-player" aria-labelledby="reviewPlayerTitle">
-<div class="card-title"><h3 id="reviewPlayerTitle">多视角回放</h3><span id="reviewTime" class="tag">—</span></div>
-<div class="review-transport" role="group" aria-label="多视角播放控制">
-<div class="toolbar review-playback">
-<button id="reviewPlay" type="button" class="small primary" disabled>播放</button>
-<button id="reviewPrevious" type="button" class="small" disabled>上一帧</button>
-<button id="reviewNext" type="button" class="small" disabled>下一帧</button>
-<label class="review-speed">倍速<select id="reviewSpeed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
-<label class="check"><input id="reviewLoop" type="checkbox">循环</label>
-<span id="reviewFrameTag" class="muted">0 / 0 帧</span></div>
-<div class="review-timeline">
-<input id="reviewSlider" type="range" min="0" max="0" step="1" value="0" aria-label="定位多视角回放帧">
-<div class="review-timeline-times"><span id="reviewTimelineStart">—</span><span id="reviewTimelineEnd">—</span></div>
-</div>
-</div>
-<div id="reviewCameraGrid" class="camera-grid review-cameras">
-<figure class="review-camera"><figcaption>头戴 CAM 0</figcaption><div class="feed"><img id="reviewImage0" class="review-image" alt="头戴相机 CAM 0 画面"><span class="empty">暂无 CAM 0 画面</span></div></figure>
-<figure class="review-camera"><figcaption>头戴 CAM 1</figcaption><div class="feed"><img id="reviewImage1" class="review-image" alt="头戴相机 CAM 1 画面"><span class="empty">暂无 CAM 1 画面</span></div></figure>
-</div>
-<p id="reviewPlaybackNote" class="muted" role="status"></p>
-<button id="reviewContactCalibration" type="button" class="small" hidden>核对视触校准</button>
-<button id="reviewOpenQuality" type="button" class="small" hidden>查看本次录制的整理详情</button>
-</article>
-<aside class="review-side">
 <article class="card review-range-card">
-<div class="card-title"><h3>复查范围</h3></div>
-<label>录制分段<select id="reviewSegment"><option value="">整条会话</option></select></label>
-<p id="reviewRangeStats" class="muted" role="status">整条会话</p>
+<label>回放范围<select id="reviewSegment"><option value="">整条会话</option></select></label>
 <div class="toolbar">
-<button id="reviewOpenEvents" type="button" class="small primary" aria-controls="reviewAnnotations" aria-expanded="false">展开事件标注</button>
+<button id="reviewOpenEvents" type="button" class="small primary" aria-controls="reviewAnnotations" aria-expanded="false">分段建议</button>
 <button id="reviewOpenWorkflow" type="button" class="small" hidden>在工作流查看</button>
 </div>
 </article>
-<details class="card review-range-editor" id="reviewPublish">
-<summary>自选区间与送入工作流</summary>
-<div class="toolbar">
-<button id="reviewMarkStart" type="button" class="small">设当前时间为起点</button>
-<button id="reviewMarkEnd" type="button" class="small">设当前时间为终点</button>
+<article id="reviewPlayer" class="card review-player" aria-labelledby="reviewPlayerTitle" tabindex="0">
+<div class="card-title"><h3 id="reviewPlayerTitle">多视角回放</h3><span id="reviewStereoRate" class="muted"></span></div>
+<div id="reviewCameraGrid" class="camera-grid review-cameras" role="group" aria-label="回放机位" tabindex="0">
+<figure class="review-camera"><figcaption>头戴 CAM 0</figcaption><div class="feed"><img id="reviewImage0" class="review-image" alt="头戴相机 CAM 0 画面"><span class="empty">暂无 CAM 0 画面</span></div></figure>
+<figure class="review-camera"><figcaption>头戴 CAM 1</figcaption><div class="feed"><img id="reviewImage1" class="review-image" alt="头戴相机 CAM 1 画面"><span class="empty">暂无 CAM 1 画面</span></div></figure>
 </div>
+<div class="review-transport" role="group" aria-label="多视角播放控制">
+  <div class="review-playback">
+    <div class="review-frame-controls" role="group" aria-label="播放与逐帧">
+      <button id="reviewPrevious" type="button" class="small" aria-label="上一帧" title="上一帧（←）" disabled><span aria-hidden="true">‹</span></button>
+      <button id="reviewPlay" type="button" class="small primary" title="播放／暂停（空格）" disabled><span id="reviewPlayIcon" aria-hidden="true">▶</span> <span id="reviewPlayText">播放</span></button>
+      <button id="reviewNext" type="button" class="small" aria-label="下一帧" title="下一帧（→）" disabled><span aria-hidden="true">›</span></button>
+    </div>
+    <div class="review-play-options">
+      <select id="reviewSpeed" aria-label="播放倍速"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      <label class="check"><input id="reviewLoop" type="checkbox">循环</label>
+    </div>
+    <div class="review-position"><span id="reviewTime">—</span><span id="reviewFrameTag" class="muted" title="当前双目帧序号／范围内总帧数">0 / 0 帧</span></div>
+  </div>
+<div id="reviewTouchTrace" class="review-touch-trace" hidden>
+  <div class="review-touch-header">
+    <strong id="reviewTouchTitle" title="全通道加总，按各手整条录制归一化">触觉响应</strong>
+    <div id="reviewEventKey" class="review-event-key" aria-label="时间轴事件标记" hidden>
+      <span>接触</span><span>夹持／释放</span>
+    </div>
+    <div class="review-touch-legend" aria-label="当前触觉读数">
+      <span id="reviewTouch-left" class="review-touch-hand" data-hand="left" hidden>左手 <span class="review-touch-value">—</span></span>
+      <span id="reviewTouch-right" class="review-touch-hand" data-hand="right" hidden>右手 <span class="review-touch-value">—</span></span>
+    </div>
+  </div>
+  <div class="review-touch-chart">
+    <div class="review-touch-scale" aria-hidden="true"><span>100%</span><span>50%</span><span>0</span></div>
+    <div class="review-touch-plot">
+      <canvas id="reviewTouchCurve" aria-label="触觉总响应与事件标记，点击定位回放"></canvas>
+      <div id="reviewTouchCursor" aria-hidden="true" hidden></div>
+    </div>
+    <div id="reviewTouchTicks" class="review-touch-ticks" aria-hidden="true"></div>
+  </div>
+</div>
+  <div class="review-timeline">
+    <input id="reviewSlider" type="range" min="0" max="0" step="0.001" value="0" aria-label="定位多视角回放时间" title="左右键逐帧，Shift＋左右键跳转 5 秒" disabled>
+    <div class="review-timeline-times"><span id="reviewTimelineStart">—</span><span id="reviewTimelineEnd">—</span></div>
+  </div>
+</div>
+<p id="reviewPlaybackNote" class="muted"></p>
+<button id="reviewContactCalibration" type="button" class="small" hidden>核对视触校准</button>
+<button id="reviewOpenQuality" type="button" class="small" hidden>查看本次录制的整理详情</button>
+</article>
+<aside class="review-side" aria-label="分段与复核">
+<details class="card review-events" id="reviewAnnotations">
+<summary id="reviewSuggestionsTitle">分段建议</summary>
+<div class="review-segment-choices">
+<section aria-labelledby="reviewRecordedMarksTitle">
+  <h3 id="reviewRecordedMarksTitle">手动标记</h3>
+  <div id="reviewRecordedMarks"></div>
+</section>
+<section id="reviewSegmentSuggestions" class="review-segment-suggestions" aria-labelledby="reviewAutoSuggestionsTitle">
+<h3 id="reviewAutoSuggestionsTitle">自动建议</h3>
+<div class="review-suggestion-heading">
+  <div class="toolbar">
+    <label class="review-suggestion-idle">前后静置 <input id="reviewSuggestionIdle" type="number" value="3" min="0" max="3" step="0.1" disabled> 秒／侧</label>
+    <button id="reviewAddAllSuggestions" type="button" class="small primary" disabled hidden>一键加入全部建议</button>
+  </div>
+</div>
+<div id="reviewSuggestionRows"></div>
+</section>
+</div>
+<p id="reviewSuggestionStatus" class="muted" role="status"></p>
+</details>
+<div class="card review-toolbox">
+<details class="review-tool review-range-editor" id="reviewPublish">
+<summary>自选区间</summary>
 <div class="form-grid">
-<label>开始（秒）<input id="workflowSegmentStart" type="number" min="0" step="0.000001"></label>
-<label>结束（秒）<input id="workflowSegmentEnd" type="number" min="0" step="0.000001"></label>
+<div class="review-range-bound"><label>开始（秒）<input id="workflowSegmentStart" type="number" min="0" step="0.000001"></label>
+<button id="reviewMarkStart" type="button" class="small quiet" aria-label="用当前回放时间作为起点">设起点</button></div>
+<div class="review-range-bound"><label>结束（秒）<input id="workflowSegmentEnd" type="number" min="0" step="0.000001"></label>
+<button id="reviewMarkEnd" type="button" class="small quiet" aria-label="用当前回放时间作为终点">设终点</button></div>
 <label>片段名<input id="workflowSegmentName" maxlength="96" placeholder="例如 normal-1"></label>
+<label>标签（可选）<input id="workflowSegmentLabel" maxlength="80"></label>
 <label>类别<select id="workflowSegmentCategory"><option value="normal">正常操作</option><option value="miss">抓取失败</option><option value="adjust">调整操作</option><option value="abort">中止操作</option><option value="reference">标定／参考</option></select></label>
 </div>
-<div class="toolbar"><button id="reviewPreviewRange" type="button" class="small">应用选区</button><button id="workflowSegmentPublish" type="button" class="small">加入工作流</button></div>
+<div class="toolbar"><button id="reviewPreviewRange" type="button" class="small">预览区间</button><button id="workflowSegmentPublish" type="button" class="small">加入工作流</button></div>
 <p id="workflowSegmentStatus" class="muted" role="status"></p>
 </details>
-<details class="card review-events" id="reviewAnnotations">
-<summary>事件标注 <span id="reviewAnnotationScope" class="muted">整条会话</span></summary>
+<details class="review-tool" id="reviewAutomaticEvents">
+<summary>事件复核</summary>
+<p id="reviewTouchEventSide" class="muted" hidden>触觉事件使用左手数据。</p>
+<div id="eventReview" class="muted"></div>
+</details>
+<details class="review-tool" id="reviewManualEvents">
+<summary>手动标注</summary>
 <form id="manualEventForm" class="manual-event-form" hidden>
 <div class="card-title"><h4>在当前帧补标</h4><span id="manualEventTime" class="tag">—</span></div>
 <label>事件标签<input id="manualEventLabel" required maxlength="80" placeholder="例如 首次接触"></label>
@@ -325,15 +562,18 @@
 </form>
 <p id="manualEventStatus" class="muted" role="status"></p>
 <div id="manualEventList" class="manual-event-list"></div>
+</details>
+<details class="review-tool" id="reviewToolExtras">
+<summary>更多工具</summary>
+<div class="review-tool-extras">
+<details class="review-tool" id="reviewGloveDetails">
+<summary>手套原始数据</summary>
 <div class="recorded-tactile-layout">
-<div id="reviewTouchEvents">
-<p id="reviewTouchEventSide" class="muted" hidden>触觉事件使用左手数据。</p>
-<div id="eventReview" class="muted">展开后读取所选区间的触觉事件。</div>
-</div>
 <div class="recorded-pressure"><strong>手套原始压感</strong>
 <label id="recordedPressureHandField" hidden>手套<select id="recordedPressureHand"><option value="left">左手</option><option value="right">右手</option></select></label>
 <canvas id="recordedPressure" width="220" height="253" aria-label="当前回放时间的手套原始触觉矩阵"></canvas>
 <p id="recordedPressureTime" class="muted">定位到某一时刻后显示。</p>
+</div>
 <div class="recorded-hand">
 <strong>手套骨架 · 腕部局部</strong>
 <div class="hand-layer-options">
@@ -342,19 +582,23 @@
 </div>
 <canvas id="recordedHandCanvas" width="320" height="300" aria-label="当前回放时间的原始手套骨架和触觉图层"></canvas>
 <p id="recordedHandStatus" class="muted" role="status">定位到某一时刻后显示。</p>
-</div></div></div>
-<details data-full-workflow class="review-policy compact-details" id="reviewPolicy">
+</div>
+</div>
+</details>
+<details data-full-workflow class="review-tool" id="reviewPolicy">
 <summary>工作流 04 候选标注</summary>
 <div class="toolbar"><button type="button" id="refreshPolicyLabels" class="small" disabled>刷新候选</button></div>
 <p id="policyLabelStatus" class="muted" role="status">选择已加入工作流的片段后查看。</p>
 <div id="policyLabels" class="policy-labels"></div></details>
-</details>
-<details class="card review-file-tools compact-details"><summary>录制文件</summary>
+<details class="review-tool"><summary>录制文件</summary>
 <div class="toolbar"><button id="exportBtn" type="button" class="small">导出完整原始录制 ZIP</button><button id="deleteSession" type="button" class="small quiet danger">删除所选录制</button></div>
 <div id="exportReceipt" class="export-receipt" hidden>
 <p id="exportMessage" role="status"></p>
 <div class="directory-path"><code id="exportLocation"></code><button type="button" class="small quiet" data-copy-text="exportLocation">复制 ZIP 路径</button></div>
 </div><div id="loaderResult" class="loader-result"></div></details>
+</div>
+</details>
+</div>
 </aside></div>
 </div>
 </section>
@@ -384,8 +628,10 @@
 <div class="toolbar"><button id="startQnBotCalibration" class="primary">重新标定 OpenXR</button><button id="reuseQnBotCalibration" class="small">使用上次标定</button><button id="captureQnBotCalibration" class="small" disabled>采集当前姿势</button><button id="cancelQnBotCalibration" class="small" disabled>取消</button></div>
 </article>
 </div>
+<article data-full-workflow hidden class="card calib-task touch-layout-card" aria-label="手套触觉布局"><div id="touchLayoutEditor"><p class="muted">正在读取触觉布局…</p></div></article>
 <details id="exoStationCalibration" class="card calib-diagnostics">
 <summary>EXO 桌面标定与内参 <span id="exoStationSummary" class="muted">25 mm</span></summary>
+<div class="phone-page"><p><button type="button" class="small phone-page-open">打开 iPad 标定板 / 同步二维码页面</button> <span class="muted phone-page-status" role="status"></span></p><div class="phone-page-out" hidden></div></div>
 <div class="exo-station-layout">
   <section class="exo-station-board" aria-labelledby="exoStationBoardTitle">
     <h3 id="exoStationBoardTitle">桌面标定板</h3>
@@ -393,9 +639,10 @@
     <a class="small tool-link" href="./api/exo/board.png" download="ego-charuco-8x5-25mm.png">下载标定板</a>
     <p class="muted">按 100% 打印。拍摄时将同一块板固定在桌面。</p>
     <form id="exoStationBoardForm">
-      <label>实测格长（mm）<input id="exoStationSquare" type="number" value="25" min="15" max="40" step="0.01" required></label>
+      <label>实测格长（mm）<input id="exoStationSquare" type="number" value="25" min="5" max="100" step="0.01" required></label>
       <button type="submit" id="exoStationSaveSquare" class="small" disabled>保存格长</button>
     </form>
+    <p class="muted square-ipad-hint">iPad 显示的格长会随缩放/方向/模式变化，请用尺子量 5–10 格的总长填写；或使用打印板</p>
   </section>
   <section class="exo-station-profiles" aria-labelledby="exoStationProfilesTitle">
     <h3 id="exoStationProfilesTitle">相机内参</h3>
@@ -408,11 +655,143 @@
       <summary>怎么拍标定录像</summary>
       <p>手机使用与正式录像相同的镜头、方向和分辨率。固定手机，把标定板移到中央和四周，改变距离并向不同方向倾斜。每个姿势停一下，确保图案清晰。</p>
     </details>
-    <p id="exoStationProfilesEmpty" class="muted">添加后可在 02 为录像选用。</p>
+    <p id="exoStationProfilesEmpty" class="muted">添加后可用于实时 EXO 和 02 导入的录像。</p>
     <ul id="exoStationProfiles" class="exo-station-profile-list" hidden></ul>
   </section>
 </div>
 <p id="exoStationStatus" class="muted" role="status" hidden></p>
+</details>
+<details id="visuotactileClock" class="card calib-diagnostics">
+<summary>手套时间标定</summary>
+<div class="timing-layout">
+  <div class="phone-page" data-phone-mode="tap">
+    <div class="timing-actions">
+      <button type="button" id="timingStart" class="primary">开始校准</button>
+      <button type="button" id="timingStop" hidden>取消</button>
+      <button type="button" id="timingSave" class="primary" hidden>保存到档案</button>
+      <button type="button" id="timingPhoneOpen" class="small phone-page-open" aria-controls="timingPhoneInfo">打开 iPad 点按页</button>
+    </div>
+    <details id="timingPhoneInfo" class="compact-details" hidden>
+      <summary>iPad 点按页链接</summary>
+      <p class="muted phone-page-status" role="status"></p>
+      <div class="phone-page-out" hidden></div>
+    </details>
+  </div>
+  <div class="timing-feedback">
+    <p id="timingStatus" role="status">将 iPad 的动态二维码放进双目画面。</p>
+    <p id="timingDataStatus" role="status" hidden></p>
+  </div>
+  <div class="timing-stereo" aria-label="双目实时预览">
+    <figure>
+      <img id="timingCam0" alt="CAM0 实时相机画面" hidden>
+      <span id="timingCam0Empty" class="timing-camera-empty">等待相机画面</span>
+      <figcaption><strong>CAM0</strong><span id="timingCam0Qr" class="timing-camera-qr">等待画面</span></figcaption>
+    </figure>
+    <figure>
+      <img id="timingCam1" alt="CAM1 实时相机画面" hidden>
+      <span id="timingCam1Empty" class="timing-camera-empty">等待相机画面</span>
+      <figcaption><strong>CAM1</strong><span id="timingCam1Qr" class="timing-camera-qr">等待画面</span></figcaption>
+    </figure>
+  </div>
+  <details class="compact-details" id="timingReview" hidden>
+    <summary>复核曲线</summary>
+    <label>查看点按 <select id="timingEvent"></select></label>
+    <div class="timing-plots">
+      <div class="timing-plot">
+        <strong>视触</strong>
+        <canvas id="timingPressurePlot" width="640" height="164" aria-label="点按与手套压力曲线"></canvas>
+        <label>偏移 <input id="timingPressureRange" type="range" min="-400" max="400" step="0.01">
+          <output id="timingPressureDraft">—</output>
+        </label>
+      </div>
+      <div class="timing-plot">
+        <strong>SDK 手形</strong>
+        <canvas id="timingSdkPlot" width="640" height="164" aria-label="原始与 SDK 手指相对距离曲线"></canvas>
+        <label>偏移 <input id="timingSdkRange" type="range" min="-500" max="500" step="0.01">
+          <output id="timingSdkDraft">—</output>
+        </label>
+      </div>
+    </div>
+  </details>
+  <details class="compact-details" open>
+    <summary>对时档案</summary>
+    <ul id="timingProfiles" class="exo-station-profile-list"></ul>
+  </details>
+</div>
+</details>
+<details id="headStereoCalibration" class="card calib-diagnostics head-stereo-card">
+<summary>头戴双目标定 <span id="headStereoSummary" class="muted"></span></summary>
+<div class="head-stereo-layout">
+  <div class="head-stereo-overview">
+    <section aria-labelledby="headStereoCaptureTitle">
+      <div class="head-stereo-heading">
+        <h3 id="headStereoCaptureTitle">采集</h3>
+        <span id="headStereoSerial" class="head-stereo-device muted" role="status">正在读取设备…</span>
+      </div>
+      <p class="head-stereo-instruction">固定标定板，戴上相机，从不同位置、距离和角度观察。</p>
+      <div class="phone-page">
+        <div class="head-stereo-actions">
+          <button type="button" id="headStereoCompute" class="primary" disabled>开始采集</button>
+          <button type="button" id="headStereoStop" class="primary" hidden>结束并计算</button>
+          <button type="button" id="headStereoOpenBoard" class="phone-page-open quiet" aria-controls="headStereoBoard">打开 iPad 标定板</button>
+        </div>
+        <details id="headStereoBoard" class="head-stereo-disclosure" hidden>
+          <summary>标定板链接与二维码</summary>
+          <p class="muted phone-page-status" role="status"></p>
+          <div class="phone-page-out" hidden></div>
+        </details>
+      </div>
+      <p id="headStereoStatus" role="status" hidden></p>
+      <details id="headStereoSettings" class="head-stereo-disclosure">
+        <summary>采集设置</summary>
+        <div class="head-stereo-fields">
+          <label>格长（mm）<input id="headStereoSquareMm" type="number" value="26" min="5" max="200" step="0.01" required></label>
+          <label class="head-stereo-refine"><input id="headStereoRefineIntrinsics" type="checkbox" checked> 精修焦距和主点</label>
+        </div>
+        <p class="muted">格长默认使用工位设置。iPad 格长随方向和缩放变化。量 5–10 格的总长，再除以格数。畸变参数沿用出厂值。</p>
+      </details>
+    </section>
+    <section class="head-stereo-archive" aria-labelledby="headStereoArchiveTitle">
+      <h3 id="headStereoArchiveTitle">标定档案</h3>
+      <ul id="headStereoProfiles" class="head-stereo-profiles"><li class="muted">正在读取档案…</li></ul>
+      <details id="headStereoHistory" class="head-stereo-disclosure" hidden>
+        <summary>其他档案</summary>
+        <ul id="headStereoPreviousProfiles" class="head-stereo-profiles"></ul>
+      </details>
+      <div id="headStereoConfirm" class="vc-confirm" hidden></div>
+    </section>
+  </div>
+  <section id="headStereoLive" class="head-stereo-live" aria-label="采集进度" hidden>
+    <div class="head-stereo-heading">
+      <strong id="headStereoProgressText" role="status"></strong>
+      <span id="headStereoElapsed" class="muted"></span>
+    </div>
+    <progress id="headStereoProgressBar" max="1" aria-label="双目标定覆盖进度"></progress>
+    <div id="headStereoPreview" hidden>
+      <p id="headStereoHint"></p>
+      <div class="head-stereo-eyes">
+        <figure><canvas id="headStereoEye0" width="480" height="270" aria-label="CAM0 实时画面与检出角点"></canvas><figcaption id="headStereoEye0Label">CAM0</figcaption></figure>
+        <figure><canvas id="headStereoEye1" width="480" height="270" aria-label="CAM1 实时画面与检出角点"></canvas><figcaption id="headStereoEye1Label">CAM1</figcaption></figure>
+      </div>
+      <dl class="head-stereo-goals">
+        <div><dt>距离</dt><dd id="headStereoDistance"></dd></div>
+        <div><dt>角度</dt><dd id="headStereoTilt"></dd></div>
+      </dl>
+    </div>
+  </section>
+  <section id="headStereoResult" class="head-stereo-result" aria-labelledby="headStereoResultTitle" hidden>
+    <div class="head-stereo-heading">
+      <h3 id="headStereoResultTitle">本次结果 <span class="muted">未保存</span></h3>
+      <button type="button" id="headStereoSave" class="primary" disabled>保存为新版本</button>
+    </div>
+    <div id="headStereoPendingMetrics"></div>
+    <ul id="headStereoGuidance" hidden></ul>
+    <details id="headStereoResultDetails" class="head-stereo-disclosure">
+      <summary>详细指标</summary>
+      <div id="headStereoPending"></div>
+    </details>
+  </section>
+</div>
 </details>
 <details class="card calib-diagnostics"><summary>设备参数与校验状态</summary>
 <div class="toolbar calibration-evidence-tools">
@@ -423,8 +802,6 @@
 </div>
 <div id="liveDeviceEvidence">
   <div id="calibPanels" class="calib-grid"></div>
-  <details><summary>完整校验条件</summary><div id="calibWizard" class="muted"></div>
-  <ul id="calibUnverified" class="muted"></ul></details>
 </div>
 <div id="savedDeviceEvidence" hidden>
   <p id="deviceEvidenceStatus" class="muted" role="status"></p>
@@ -433,15 +810,25 @@
 </div>
 
 <div id="calibAdvanced" class="calib-pane" hidden>
-<article class="card calib-task marker-panel" aria-labelledby="markerLayoutTitle">
-  <header class="marker-panel-top">
-    <h3 id="markerLayoutTitle">手与相机空间标定</h3>
+<article class="card calib-task wrist-archive" aria-labelledby="wristArchiveTitle">
+  <div class="card-title"><h3 id="wristArchiveTitle">腕部标签标定</h3><span id="wristArchiveTag" class="tag">—</span></div>
+  <div class="toolbar wrist-profile-tools">
+    <input id="wristArchiveFile" type="file" accept=".json,application/json" hidden>
+    <button type="button" id="wristArchiveImport" class="small">导入档案</button>
+    <button type="button" id="wristArchiveRefresh" class="small quiet">刷新</button>
+    <span id="wristArchiveStatus" class="muted" role="status"></span>
+  </div>
+  <div id="wristArchiveProfiles" class="wrist-profile-list" aria-label="腕部标定档案列表"></div>
+  <details id="wristLegacyTools" class="wrist-archive-tools">
+    <summary>默认位置表与单帧核对</summary>
+  <div class="marker-panel-top">
+    <p class="muted">工作站没有在用档案时，录制沿用这份左手位置表。</p>
     <div class="marker-actions">
       <button type="button" id="importMarkerLayout">导入位置表 JSON</button>
       <input id="markerLayoutImportFile" type="file" accept=".json,application/json" hidden>
       <button type="button" id="addMarkerRow">添加标签</button>
     </div>
-  </header>
+  </div>
   <div class="marker-table" aria-label="AprilTag 位置表">
     <div class="marker-grid marker-table-heading" aria-hidden="true">
       <span>ID</span><span>边长 mm</span><span>X · 手背外</span><span>Y · 拇指</span><span>Z · 指尖</span><span>姿态</span><span></span>
@@ -451,8 +838,8 @@
   <div class="marker-panel-footer">
     <p id="markerLayoutNote" role="status"></p>
     <div class="marker-actions">
-      <button type="button" id="saveMarkerLayout">保存位置</button>
-      <button type="button" id="runMarkerCalibration" class="primary">用实时画面标定</button>
+      <button type="button" id="saveMarkerLayout">保存默认位置</button>
+      <button type="button" id="runMarkerCalibration" class="primary">用实时画面核对</button>
     </div>
   </div>
   <div id="markerCalibResult" class="marker-result" hidden>
@@ -461,10 +848,10 @@
   </div>
   <div class="marker-extra">
     <details>
-      <summary>用录制帧标定</summary>
+      <summary>用录制帧核对</summary>
       <div class="marker-session-actions">
         <select id="markerCalibrationSession" aria-label="用于空间标定的录制会话"></select>
-        <button type="button" id="useSessionFrame" disabled>开始标定</button>
+        <button type="button" id="useSessionFrame" disabled>开始核对</button>
       </div>
     </details>
     <details>
@@ -474,6 +861,12 @@
       <p>打印面朝拇指时，标签与手背面垂直。表中的位置是录入值，标定精度需用独立留出点检验。</p>
     </details>
   </div>
+  </details>
+  <details class="wrist-archive-tools wrist-bindings" open>
+    <summary>每条录制用哪份腕部标定</summary>
+    <p class="muted wrist-bindings-help">默认按录制时间自动选当时在用的档案；也可以给某条录制单独指定。改了之后，这条录制的 01 交付需要重新生成。</p>
+    <div class="wrist-archive-scroll"><table class="wrist-archive-table"><thead><tr><th>录制</th><th>录制时间</th><th>当前使用的标定</th><th>已对齐片段</th><th>改为</th></tr></thead><tbody id="wristArchiveRecordings"></tbody></table></div>
+  </details>
 </article>
 <details id="probe" class="card compact-details"><summary>手套标定、触觉映射与实时诊断</summary>
 <div class="section-heading"><div><h2>触觉信号</h2><p>实时查看并采集原始触觉响应。手势状态仅作为可复现输入记录，不自动解释为压力或关节角。</p></div><span id="probeVersionTag" class="tag">映射版本 —</span></div>
@@ -534,6 +927,9 @@
 </div>
 </header>
 <p id="contactReviewStatus" class="contact-review-status" role="status" hidden></p>
+<div id="contactPosthoc" class="contact-posthoc" hidden><strong>事后校准</strong> <small>这条录制没有录制时的任务前后校准：选两处画面里清楚的接触（第一处、第二处），各配上触觉按压。</small>
+<label>这一处接触的大致时刻（秒）<input id="contactPosthocTime" type="number" step="0.1" min="0"></label>
+<button id="contactPosthocPrepare" type="button" class="small">准备这一处的画面</button></div>
 <button id="retryContactPreview" type="button" class="small" hidden>准备复核画面</button>
 <div id="contactReviewFrames" hidden>
 <div class="contact-review-images">
@@ -585,6 +981,19 @@
 </main>
 <footer><span>原始录制与处理结果保存在本机</span>
 <details><summary>数据保存位置</summary><div class="directory-path"><code id="outputPath"></code><button type="button" class="small quiet" data-copy-text="outputPath" disabled>复制路径</button></div></details></footer>
+<dialog id="recordingDeleteDialog" class="recording-delete-dialog" aria-labelledby="recordingDeleteTitle" aria-describedby="recordingDeleteImpact">
+<form id="recordingDeleteForm">
+  <h2 id="recordingDeleteTitle">删除录制？</h2>
+  <p id="recordingDeleteName" class="recording-delete-name"></p>
+  <p id="recordingDeleteImpact" aria-live="polite"></p>
+  <p class="muted">原始录制会移至本机回收目录。</p>
+  <p id="recordingDeleteError" role="alert" hidden></p>
+  <div class="recording-delete-actions">
+    <button id="recordingDeleteCancel" type="button" autofocus>取消</button>
+    <button id="recordingDeleteConfirm" type="submit" class="danger" disabled>确认删除</button>
+  </div>
+</form>
+</dialog>
 <dialog id="capturePathDialog" class="capture-path-dialog" aria-labelledby="capturePathTitle">
 <form id="capturePathForm">
   <div class="card-title"><h2 id="capturePathTitle">路径设置</h2><button type="button" id="closeCapturePaths" class="small">关闭</button></div>
@@ -640,7 +1049,7 @@
 </form>
 </dialog>
 <div id="toast" role="alert" class="toast hidden"></div>
-<script src="./review_event_view.js?v=contact-task-alignment"></script>
+<script src="./review_event_view.js?v=segment-idle-1-review-layout-1"></script>
 <script src="./recorded-hand-view.js?v=capture-review-20261116-4"></script>
-<script src="./qr-renderer.js"></script><script src="./qr-timecode.js?v=4"></script>
-<script src="./app.js?v=capture-marker-panel-1"></script><script src="./guided-capture.js?v=capture-review-20261116-4"></script><script src="./exo-setup.js?v=exo-auto-1"></script><script src="./contact-calibration.js?v=capture-flow-2"></script><script src="./station-paths.js?v=exo-station-video"></script></body></html>
+<script src="./qr-renderer.js"></script><script src="./qr-timecode.js?v=10"></script>
+<script src="./app.js?v=touch-profile-pick-2-player-stereo-1-handoff-1-head-stereo-1-recording-delete-1-manual-qc-2-review-layout-3-review-tools-1-pinned-replay-4-qc-card-6-poll-1-calib00-2-timing-1-record-marks-1"></script><script src="./world-display.js?v=live-wrist-4"></script><script src="./recording-world.js?v=tag-relations-1-board-height-1"></script><script src="./recording-wrist.js?v=wrist-overlay-1"></script><script src="./guided-capture.js?v=behavior-cells-3"></script><script src="./exo-setup.js?v=exo-auto-1"></script><script src="./contact-calibration.js?v=posthoc-sync-2"></script><script src="./station-paths.js?v=exo-station-video-2"></script><script src="./touch-layout.js?v=hand-settings-1"></script><script src="./head-stereo.js?v=head-stereo-14"></script><script src="./phone-page.js?v=3"></script><script src="./visuotactile-clock.js?v=timing-3"></script></body></html>

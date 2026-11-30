@@ -132,9 +132,9 @@ class GloveStream:
         return out
 
 
-def _read_manifest(session_dir: Path) -> list:
-    """Read ``glove-reads.csv`` as (host_ns, host_mono_ns, offset, length) rows."""
-    path = session_dir / 'glove-reads.csv'
+def _read_manifest(session_dir: Path, bin_name: str) -> list:
+    """Read the selected glove stream's receipt timestamps and byte ranges."""
+    path = session_dir / (Path(bin_name).stem + '-reads.csv')
     if not path.is_file():
         return []
     rows = []
@@ -347,7 +347,7 @@ def parse_glove_stream(session_dir, bin_name: str = 'glove.bin',
     total_bytes = len(blob)
     frames_parsed = total_bytes // GLOVE_FRAME_SIZE
     trailing_bytes = total_bytes % GLOVE_FRAME_SIZE
-    reads = _read_manifest(session_dir)
+    reads = _read_manifest(session_dir, bin_name)
 
     accepted_frames: list = []
     reject_reasons = Counter()
@@ -506,7 +506,7 @@ def pressure_series(session_dir, bin_name: str = 'glove.bin') -> GloveSeries:
         raise FileNotFoundError(f'raw glove stream not found: {bin_path}')
     blob = bin_path.read_bytes()
     frames_parsed = len(blob) // GLOVE_FRAME_SIZE
-    reads = _read_manifest(session_dir)
+    reads = _read_manifest(session_dir, bin_name)
     arrivals = _frame_arrivals(reads, frames_parsed)
     grids, stream_sequence, frame_sequence, masks, hands = [], [], [], [], []
     host_ns, host_mono_ns = [], []
@@ -558,8 +558,9 @@ def pressure_series(session_dir, bin_name: str = 'glove.bin') -> GloveSeries:
 
 def _matrix_session(folder, bin_name):
     meta = folder / 'metadata.json'
-    if meta.is_file() and json.loads(meta.read_text(encoding='utf-8-sig')).get('glove_wire_protocol') == 'matrixhand_v1':
-        return True
+    if bin_name == 'glove.bin' and meta.is_file():
+        if json.loads(meta.read_text(encoding='utf-8-sig')).get('glove_wire_protocol') == 'matrixhand_v1':
+            return True
     path = folder / bin_name
     if path.is_file():
         with path.open('rb') as stream:
@@ -580,12 +581,7 @@ def _matrix_frames(folder, bin_name):
     blob = (folder / bin_name).read_bytes()
     parser = GloveDecoder()
     frames = parser.feed(blob)
-    manifest = folder / (Path(bin_name).stem + '-reads.csv')
-    reads = []
-    if manifest.is_file():
-        with manifest.open(encoding='utf-8-sig', newline='') as handle:
-            reads = [(int(r['host_ns']), int(r['host_mono_ns']), int(r['offset']), int(r['length']))
-                     for r in csv.DictReader(handle)]
+    reads = _read_manifest(folder, bin_name)
     ends = [offset + length for _, _, offset, length in reads]
     samples = []
     for raw, end in frames:

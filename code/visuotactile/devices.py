@@ -18,6 +18,7 @@ import uuid
 from fractions import Fraction
 from pathlib import Path
 import av
+import cv2
 import numpy as np
 import serial
 from serial.tools import list_ports
@@ -80,6 +81,13 @@ def pressure_baseline_summary(grid):
 
 
 
+def hevc_parameter_set(data):
+    """True when an HEVC packet carries a VPS (NAL 32): the point where both the live decoder and
+    ego_capture.hevc_frames start decoding a stream. The device offers no keyframe/IDR request."""
+    import re
+    return any(m.end()<len(data) and (data[m.end()]>>1)&63==32 for m in re.finditer(b'\x00\x00\x00?\x01',data))
+
+
 class VideoDecoder:
     """HEVC packet decoder. mode 'sw' uses the software libhevc decoder;
     mode 'nvdec' uses NVIDIA hevc_cuvid. There is no silent fallback: a
@@ -105,6 +113,8 @@ class VideoDecoder:
             data=data[found:];self.ready=True
         packet=av.Packet(data);packet.pts=device_ns;packet.dts=device_ns;packet.time_base=Fraction(1,1_000_000_000)
         try:return self.codec.decode(packet)
+        except av.error.MemoryError:
+            raise
         except av.error.FFmpegError:
             self.errors+=1;return []
 
@@ -117,8 +127,24 @@ class Devices:
                     'glove':{'connected':False,'message':'等待连接左手手套'},
                     'glove_right':{'connected':False,'message':'选择右手串口后连接'},
                     'pose':{'detected':False,'message':'等待左手进入画面'},'notice':'','mode':'live'}
+        configured_sides = config.get('vision_pose_sides')
+        if configured_sides is None:
+            legacy_side = str(config.get('hand', '')).capitalize()
+            configured_sides = [legacy_side] if legacy_side in ('Left','Right') else ['Left','Right']
+            if not config.get('vision_pose_enabled', False):
+                configured_sides = []
+        self.vision_sides = tuple(side for side in ('Left','Right') if side in configured_sides)
+        self.state['pose'].update(enabled=bool(self.vision_sides), sides=list(self.vision_sides), model_ready=False,
+                                  message='等待视觉识别' if self.vision_sides else '视觉手部识别已关闭')
         self.latest=[None,None];self.previews=[None,None];self.video_queues=[queue.Queue(90),queue.Queue(90)]
+        self.preview_changed=threading.Condition(self.lock)
+        self.preview_size=[None,None]
+        self.pose_preview=None
         self.world_camera_history=[collections.deque(maxlen=4),collections.deque(maxlen=4)]
+        # HEVC parameter-set (VPS) packets known to lie completely inside the current
+        # session's camera.bin: offline decoding (hevc_frames) can only start there.
+        self.camera_keyframes=[collections.deque(maxlen=64),collections.deque(maxlen=64)]
+        self._camera_recorded_session=None
         self.ego_imu_history=collections.deque(maxlen=4096)
         self.ego_imu_raw_history=collections.deque(maxlen=2048)
         self.ego_imu_calibration={}
@@ -143,11 +169,10 @@ class Devices:
         # /api/live/touch can drain samples newer than a client cursor without
         # dropping short presses between polls.
         self.touch_seq=collections.deque(maxlen=600);self.touch_counter=0
-        self.last_preview=[0.,0.];self.last_glove_ui=0.;self.last_pose_ns=-1
+        self.last_glove_ui=0.;self.last_pose_ns=-1
         # Rolling encode timestamps per camera for honest preview-fps readout.
         self.preview_times_lock=threading.Lock()
         self.preview_times=[collections.deque(maxlen=64),collections.deque(maxlen=64)]
-        self.last_pose_preview=0.
         self.replay_stop=threading.Event();self.replay_thread=None
         self.clock_command_id=None
         # Operator-driven channel localization probe. Everything starts
@@ -169,7 +194,10 @@ class Devices:
 
     def launch(self):
         self._start_retarget_bridge()
-        for target,args in [(self._reader,('camera',)),(self._reader,('glove',)),(self._reader,('glove_right',)),(self._video,(0,)),(self._video,(1,)),(self._pose,())]:
+        workers = [(self._reader, (kind,)) for kind in ('camera', 'glove', 'glove_right')]
+        workers += [(self._video, (eye,)) for eye in (0, 1)]
+        workers += [(self._publish_previews, ()), (self._pose, ())]
+        for target,args in workers:
             t=threading.Thread(target=target,args=args,daemon=True);t.start();self.threads.append(t)
 
     def _start_retarget_bridge(self):
@@ -374,13 +402,14 @@ class Devices:
                 self.ego_imu_epoch+=1
                 self.ego_imu_counts=dict(quaternion=0,raw=0,invalid=0)
                 self.previews[:] = [None,None]
-                self.last_preview[:] = [0.,0.]
+                self.preview_size[:] = [None,None]
+                self.pose_preview = None
                 self.last_pose_ns = -1
-                self.last_pose_preview = 0.
+                self.preview_changed.notify_all()
                 self.identity, self.channels, self.calibration, self.transforms = {}, {}, {}, {}
                 self.clock_command_id = None
-                self.state['pose'] = dict(detected=False, model_ready=self.state['pose'].get('model_ready'),
-                                          message='等待新相机画面')
+                self.state['pose'] = dict(detected=False, model_ready=False, enabled=bool(self.vision_sides),
+                                          sides=list(self.vision_sides), message='等待新相机画面')
                 with self.preview_times_lock:
                     for stamps in self.preview_times:
                         stamps.clear()
@@ -455,12 +484,14 @@ class Devices:
                     data=link.read(min(max(link.in_waiting,1),65536))
                     if not data:continue
                     host=time.time_ns();mono=time.monotonic_ns();first_received=first_received or mono;total+=len(data)
+                    recorded=None
                     with self.lock:
                         if generation!=self.serial_generation[kind]:break
                         if self.session and (kind == 'camera' or kind in self.session.glove_streams):
                             self.session.raw(kind,data,host,mono)
+                            recorded=self.session
                         self.state[kind].update(last_data_mono_ns=mono,bytes=total,message='正在接收')
-                    self.consume(kind,parser,data,host,mono,generation=generation)
+                    self.consume(kind,parser,data,host,mono,generation=generation,recorded=recorded)
                     if kind=='camera' and parser.identity.get('name'):
                         elapsed=(mono-first_received)/1e9
                         if clock_stage==0 and elapsed>1:
@@ -491,7 +522,8 @@ class Devices:
                     try:link.close()
                     except Exception:pass
 
-    def consume(self, kind, parser, data, host, mono, generation=None):
+    def consume(self, kind, parser, data, host, mono, generation=None, recorded=None):
+        # recorded: the session whose camera.bin received this chunk (None when not written).
         if generation is None:  # Also used by legacy replay and probe paths.
             generation=self.serial_generation[kind]
         if kind in ('glove', 'glove_right'):
@@ -510,6 +542,11 @@ class Devices:
             return
         for msg in parser.feed(data,host,mono):
             if generation!=self.serial_generation[kind]:break
+            # A message is wholly inside camera.bin only when an earlier message already
+            # completed in a recorded chunk of the same session (the first one may have
+            # started before the recording opened).
+            in_file=recorded is not None and getattr(self,'_camera_recorded_session',None) is recorded
+            self._camera_recorded_session=recorded
             if msg.stream_id==1:
                 expected=self.config.get('camera_serial') if kind not in self.operator_serial else None
                 if expected and parser.identity.get('serial') and parser.identity['serial']!=expected:
@@ -544,6 +581,11 @@ class Devices:
                     with self.lock:self.state['camera']['clock_status']='日期校时成功；设备间同步仍需复核' if first(p,2) else '相机拒绝校时'
             if c['schema']=='foxglove.CompressedVideo':
                 p=protobuf(msg.payload);topic=c['topic'];cam=0 if topic.endswith('/0') else 1
+                if in_file and hasattr(self,'camera_keyframes') and hevc_parameter_set(first(p,3,b'')):
+                    with self.lock:
+                        if generation==self.serial_generation[kind]:
+                            self.camera_keyframes[cam].append(dict(device_ns=msg.device_ns,host_mono_ns=msg.host_mono_ns,
+                                                                   generation=generation,session_id=recorded.id))
                 try:self.video_queues[cam].put_nowait((first(p,3,b''),msg,generation))
                 except queue.Full:
                     with self.lock:self.state['camera']['preview_queue_drops']=self.state['camera'].get('preview_queue_drops',0)+1
@@ -582,72 +624,165 @@ class Devices:
                 self.state['camera'].update(connected=self.state['camera'].get('connected',False),
                     message=f'视频解码器({self.config.get("video_decoder","sw")})启动失败：{exc}')
             return
+        decoded_index = 0
+        fault_key = f'cam{cam}_video_fault'
         while not self.stop.is_set():
-            try:item=self.video_queues[cam].get(timeout=.5)
-            except queue.Empty:continue
-            if item is None:decoder=VideoDecoder(self.config.get('video_decoder','sw'));continue
-            data,msg,generation=item
-            if generation!=self.serial_generation['camera']:continue
-            for frame in decoder.decode(data,msg.device_ns):
-                rgb=frame.to_ndarray(format='rgb24');now=time.monotonic()
-                entry={'rgb':rgb,'device_ns':frame.pts if frame.pts is not None else msg.device_ns,
-                       'host_ns':msg.host_ns,'host_mono_ns':msg.host_mono_ns,'sequence':msg.sequence,'arrived':now,'generation':generation}
+            try:
+                item = self.video_queues[cam].get(timeout=.5)
+            except queue.Empty:
+                continue
+            if item is None:
+                decoder = None
+                continue
+            data, msg, generation = item
+            if generation != self.serial_generation['camera']:
+                continue
+            try:
+                if decoder is None:
+                    decoder = VideoDecoder(self.config.get('video_decoder', 'sw'))
+                frames = decoder.decode(data, msg.device_ns)
+            except (MemoryError, av.error.MemoryError):
+                decoder = None  # Wait for the next HEVC parameter set after codec memory failure.
+                self._video_memory_fault(cam, generation, fault_key, '双目解码内存不足')
+                self.stop.wait(.10)
+                continue
+            for frame in frames:
+                try:
+                    rgb = frame.to_ndarray(format='rgb24')
+                except (MemoryError, av.error.MemoryError):
+                    # The codec already accepted the packet. Keep its reference frames.
+                    self._video_memory_fault(cam, generation, fault_key, '双目图像转换内存不足')
+                    continue
                 with self.lock:
-                    if generation!=self.serial_generation['camera']:break
-                    self.latest[cam]=entry
+                    if generation != self.serial_generation['camera']:
+                        break
+                    decoded_index += 1
+                    entry = dict(rgb=rgb, device_ns=frame.pts if frame.pts is not None else msg.device_ns,
+                                 host_ns=msg.host_ns, host_mono_ns=msg.host_mono_ns, sequence=msg.sequence,
+                                 arrived=time.monotonic(), generation=generation, decoded_index=decoded_index)
+                    self.latest[cam] = entry
                     self.world_camera_history[cam].append(entry)
-                    self.state['camera'][f'cam{cam}_shape']=[rgb.shape[1],rgb.shape[0]]
-                due=now-self.last_preview[cam]>1/self.config['preview_fps']
-                if cam==0 and self.state['pose'].get('model_ready'):
-                    # The pose thread publishes overlay previews at pose_fps;
-                    # this thread only backfills a plain preview when that has
-                    # gone stale, so cam0 never freezes if pose stalls.
-                    due=due and now-self.last_pose_preview>2.0
-                if due:
-                    encoded=jpeg_preview(rgb)
+                    self.state['camera'][f'cam{cam}_shape'] = [rgb.shape[1], rgb.shape[0]]
+                    self.state['camera'].pop(fault_key, None)
+
+    def _video_memory_fault(self, cam, generation, key, reason):
+        with self.lock:
+            if generation != self.serial_generation['camera']:
+                return
+            camera = self.state['camera']
+            camera[key] = reason
+            camera['video_memory_failures'] = camera.get('video_memory_failures', 0) + 1
+            # Release stale arrays and force localization to wait for a new stereo pair.
+            self.world_camera_history[cam].clear()
+            self.latest[cam] = None
+            self.previews[cam] = None
+
+    def _publish_previews(self):
+        # Keep HEVC decoding independent from JPEG compression and vision inference.
+        period = 1 / max(1., min(60., float(self.config['preview_fps'])))
+        deadline = time.monotonic()
+        published = [None, None]
+        while not self.stop.is_set():
+            with self.lock:
+                candidates = tuple(self.latest) if self.state['mode'] == 'live' else ()
+            for cam, entry in enumerate(candidates):
+                if entry is None or entry is published[cam] or time.monotonic() - entry['arrived'] > 1:
+                    continue
+                rgb = entry['rgb']
+                try:
+                    encoded = jpeg_preview(rgb)
+                except (MemoryError, SystemError, cv2.error) as error:
+                    if not (isinstance(error, MemoryError) or isinstance(error.__cause__, MemoryError)
+                            or getattr(error, 'code', None) == cv2.Error.StsNoMem):
+                        raise
                     with self.lock:
-                        if generation!=self.serial_generation['camera']:break
-                        self._note_preview(cam)
-                        self.previews[cam]=encoded
-                        self.last_preview[cam]=now
+                        if entry['generation'] == self.serial_generation['camera']:
+                            camera = self.state['camera']
+                            camera['preview_memory_failures'] = camera.get('preview_memory_failures', 0) + 1
+                    published[cam] = entry
+                    continue
+                width = min(960, rgb.shape[1])
+                size = [width, round(rgb.shape[0] * width / rgb.shape[1])]
+                with self.preview_changed:
+                    if entry['generation'] != self.serial_generation['camera'] or self.state['mode'] != 'live':
+                        continue
+                    self.previews[cam], self.preview_size[cam] = encoded, size
+                    published[cam] = entry
+                    self._note_preview(cam)
+                    self.preview_changed.notify_all()
+            deadline = max(deadline + period, time.monotonic())
+            self.stop.wait(max(0., deadline - time.monotonic()))
+
+    def next_preview(self, cam, previous, *, overlay=False):
+        with self.preview_changed:
+            def ready():
+                if self.stop.is_set() or self.state['mode'] != 'live':
+                    return None
+                entry = self.latest[cam]
+                if not entry or time.monotonic() - entry['arrived'] > 3:
+                    return None
+                pose = self.pose_preview if overlay and cam == 0 else None
+                image = pose[1] if pose and time.monotonic() - pose[0] < .8 else self.previews[cam]
+                return image if image is not previous else None
+
+            return self.preview_changed.wait_for(ready, timeout=.20)
+
+    def set_vision_sides(self, sides):
+        with self.preview_changed:
+            self.vision_sides = tuple(sides)
+            self.pose_preview = None
+            self.last_pose_ns = -1
+            self.state['pose'] = dict(detected=False, model_ready=False, enabled=bool(sides), sides=list(sides),
+                                      message='等待视觉识别' if sides else '视觉手部识别已关闭')
+            self.preview_changed.notify_all()
 
     def _pose(self):
-        if not self.config.get('vision_pose_enabled', True):
-            with self.lock:
-                self.state['pose'] = dict(detected=False, model_ready=False, enabled=False,
-                                         message='cam0 视觉手部关键点已关闭；显示原始实时画面')
-            return
-        detector=None
+        detector = None
+        configured = None
         try:
-            detector=HandPose(self.config['hand'],
-                              min_detection=self.config.get('pose_min_detection_confidence',.5),
-                              fallback_min_detection=self.config.get('pose_fallback_min_detection_confidence',.25),
-                              roi_retry=self.config.get('pose_roi_retry',True))
-            with self.lock:self.state['pose']['model_ready']=True
-            while not self.stop.wait(1/self.config['pose_fps']):
-                with self.lock:entry=self.latest[0]
-                if not entry or entry['device_ns']==self.last_pose_ns or time.monotonic()-entry['arrived']>2:continue
-                pose=detector.infer(entry['rgb'],entry['device_ns'],entry['host_ns'],entry['host_mono_ns'])
-                pose['model_ready']=True
-                if pose['detected']:
-                    pose['message'] = f"{(pose.get('hand') or '手').upper()} 视觉姿态已识别"
-                    if pose.get('gloved_fallback'):
-                        pose['message'] += f"（经{ 'ROI' if pose.get('detection_pass')=='roi-retry' else '低阈值' }复检；分类置信度仅供参考）"
-                else:
-                    pose['message'] = ('未检测到手部骨架（已尝试ROI与低阈值复检）；戴手套会显著降低MediaPipe稳定性，'
-                                       '可调整照明、视角、距离，或短暂露出指尖帮助定位')
-                preview=jpeg_preview(entry['rgb'],pose)
+            while not self.stop.wait(1 / self.config['pose_fps']):
                 with self.lock:
-                    if entry.get('generation')!=self.serial_generation['camera']:continue
-                    self.last_pose_ns=entry['device_ns']
-                    self.last_pose_preview=time.monotonic()
-                    self._note_preview(0)
-                    self.state['pose']=pose;self.previews[0]=preview
-                    if self.session and 'glove' in self.session.glove_streams:self.session.pose(pose)
+                    sides = self.vision_sides
+                    entry = self.latest[0]
+                if sides != configured:
+                    if detector:
+                        detector.close()
+                        detector = None
+                    configured = sides
+                    if sides:
+                        try:
+                            detector = HandPose(enabled_sides=sides,
+                                min_detection=self.config.get('pose_min_detection_confidence', .5),
+                                fallback_min_detection=self.config.get('pose_fallback_min_detection_confidence', .25),
+                                roi_retry=self.config.get('pose_roi_retry', True))
+                        except Exception as exc:
+                            with self.lock:
+                                if self.vision_sides == sides:
+                                    self.state['pose']['message'] = f'手姿模型未启动：{exc}'
+                if detector is None or not entry or entry['device_ns'] == self.last_pose_ns or time.monotonic() - entry['arrived'] > 2:
+                    continue
+                pose = detector.infer(entry['rgb'],entry['device_ns'],entry['host_ns'],entry['host_mono_ns'])
+                hands = pose.get('hands', [])
+                names = '、'.join('左手' if h['hand'] == 'Left' else '右手' for h in hands)
+                pose.update(model_ready=True, enabled=True, sides=list(sides),
+                            message='已识别' + names if names else '等待所选手部进入画面')
+                preview = jpeg_preview(entry['rgb'], pose) if pose['detected'] else None
+                with self.preview_changed:
+                    if entry['generation'] != self.serial_generation['camera'] or sides != self.vision_sides:
+                        continue
+                    self.last_pose_ns = entry['device_ns']
+                    self.pose_preview = (entry['arrived'], preview) if preview else None
+                    self.state['pose'] = pose
+                    if preview:
+                        self.preview_changed.notify_all()
+                    if self.session and 'glove' in self.session.glove_streams:
+                        self.session.pose(pose)
         except Exception as exc:
-            with self.lock:self.state['pose']={'detected':False,'model_ready':False,'message':f'手姿模型未启动：{exc}'}
+            with self.lock:
+                self.state['pose'].update(detected=False, model_ready=False, message=f'手姿识别停止：{exc}')
         finally:
-            if detector:detector.close()
+            if detector:
+                detector.close()
 
     def _parse_contact_sites(self):
         """Parse contact_sites config into value-index views over the flat
@@ -749,6 +884,8 @@ class Devices:
         identity and channel-mapping status (nothing here is hardware-confirmed)."""
         s=self.state['glove']
         return {'reported':self.calibration,'reported_transforms':self.transforms,
+                'camera_identity':self.identity,
+                'eye_assignment':(self.config.get('camera_eye_assignments') or {}).get(self.identity.get('serial')),
                 'independently_verified':False,
                 'touch_offsets':self.config['contact_byte_offsets'],
                 'touch_sites':[{'id':st['id'],'finger':st['finger'],'role':st['role'],'bytes':st['bytes']}
@@ -807,10 +944,13 @@ class Devices:
                 return '请等待两路相机都显示实时画面'
             return None
 
+    def recording_start_blocker(self, metadata):
+        return self.recording_blocker()
+
     def start_recording(self, metadata, *, enforce_recording_limits=True):
         with self.lock:
             if self.session:raise ValueError('已有录制正在进行')
-            blocker = self.recording_blocker()
+            blocker = self.recording_start_blocker(metadata)
             if blocker:
                 raise ValueError(blocker)
             gloves = self.recording_glove_streams()
@@ -858,7 +998,7 @@ class Devices:
                 out.append(0.0)
         return out
 
-    def drain_touch(self,cursor=0):
+    def drain_touch(self,cursor=0, *, detail=True):
         """Drain scored touch samples with sequence number > cursor.
 
         Server samples ~20 Hz into a 600-sample ring; the UI pulls at its own
@@ -866,18 +1006,33 @@ class Devices:
         cursor=0 (or an expired cursor) returns the whole ring window with
         window_reset=True. Includes the latest glove display values so the
         sensor bars and touch badge update at tactile rate, not /api/state rate."""
-        with self.lock:
-            seqs=list(self.touch_seq);samples=list(self.touch_history)
-        out=[];newest=cursor
-        for seq,(mono,score) in zip(seqs,samples):
-            if seq>cursor:
-                out.append([seq,mono,score])
-                newest=max(newest,seq)
+        now = time.monotonic_ns()
         with self.lock:
             g = dict(self.state['glove'])
             right = dict(self.state['glove_right'])
+            joints = {}
+            for sample in reversed(self.skeleton_history):
+                side = sample.get('hand_side')
+                if side not in ('left', 'right') or side in joints:
+                    continue
+                if now - sample.get('host_mono_ns', 0) > 250_000_000:
+                    break
+                joints[side] = dict(points=sample['positions_local'], sample=str(sample['host_mono_ns']))
+                if len(joints) == 2:
+                    break
+            if detail:
+                seqs, samples = list(self.touch_seq), list(self.touch_history)
+        if not detail:
+            def compact(glove):
+                fresh = glove.get('connected') and now - glove.get('last_data_mono_ns', 0) <= 3_000_000_000
+                return dict(pressure=glove.get('pressure') if fresh else None,
+                            skeleton_ready=bool(fresh and glove.get('skeleton_pose')), stale=not fresh,
+                            message=glove.get('message'))
+            return {'glove': compact(g), 'glove_right': compact(right), 'joints': joints}
+        out = [[seq, mono, score] for seq, (mono, score) in zip(seqs, samples) if seq > cursor]
+        newest = out[-1][0] if out else cursor
         right['stale'] = not right['connected'] or time.monotonic_ns()-right.get('last_data_mono_ns',0)>3_000_000_000
-        return {'cursor':newest,'samples':out,'glove_right':right,
+        return {'cursor':newest,'samples':out,'glove_right':right,'joints':joints,
                 'window_reset':bool(cursor>0 and seqs and seqs[0]>cursor),
                 'glove_stale':not g.get('connected') or time.monotonic_ns()-g.get('last_data_mono_ns',0)>3_000_000_000,
                 'glove':{'values':g.get('values'),'offsets':g.get('offsets'),
@@ -930,7 +1085,7 @@ class Devices:
             if not self.session:return
             reason=self.session.limit_reason()
             if not reason:
-                for kind in ('camera','glove'):
+                for kind in ('camera', *self.session.glove_streams):
                     if (time.monotonic_ns()-self.state[kind].get('last_data_mono_ns',0))/1e9>5:
                         reason=f'{kind}数据停止超过5秒';break
             if reason:self.stop_recording(reason)

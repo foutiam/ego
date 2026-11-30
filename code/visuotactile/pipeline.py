@@ -1,6 +1,7 @@
 """Offline derivation and reviewed, object-disjoint learning samples."""
 from __future__ import annotations
 import csv
+from io import StringIO
 import base64
 import uuid
 import hashlib
@@ -14,10 +15,10 @@ from collections import OrderedDict
 
 import cv2
 import numpy as np
-from .protocol import VisioDecoder, GloveDecoder, glove_side, protobuf, first, glove_analysis_view
+from .protocol import GLOVE_FRAME_SIZE, VisioDecoder, GloveDecoder, glove_side, protobuf, first, glove_analysis_view
 from .devices import VideoDecoder
 from .pose import HandPose
-from .storage import contact_calibration_windows, dump_json, recorded_task_range
+from .storage import contact_calibration_windows, dump_json, is_paused, paused_ranges, recorded_task_range
 
 
 def read_json(path): return json.loads(Path(path).read_text(encoding='utf-8-sig'))
@@ -45,8 +46,29 @@ def delta_summary(values, bound_ms):
             'beyond_bound': int((array > float(bound_ms)).sum())}
 
 
-def pair_stereo_frames(left, right):
-    """Pair sorted device times by nearest neighbor, with at most one use per exposure."""
+def pair_stereo_frames(left, right, *, pauses=()):
+    """Pair device times with at most one use per exposure, within each active interval."""
+    if pauses:
+        from bisect import bisect_right
+
+        resumes = [end for _, end in pauses]
+        sides = []
+        for rows in (left, right):
+            blocks = [[] for _ in range(len(resumes) + 1)]
+            for row in rows:
+                stamp = row['t_s']
+                if not is_paused(stamp, pauses):
+                    blocks[bisect_right(resumes, stamp)].append(row)
+            sides.append(blocks)
+        paired, device_deltas, receipt_deltas, conflicts = [], [], [], 0
+        for left_block, right_block in zip(*sides, strict=True):
+            frames, device, receipt, rejected = pair_stereo_frames(left_block, right_block)
+            paired.extend(frames)
+            device_deltas.extend(device)
+            receipt_deltas.extend(receipt)
+            conflicts += rejected
+        return paired, device_deltas, receipt_deltas, conflicts
+
     left = sorted(left, key=lambda f: f['device_ns'])
     right = sorted(right, key=lambda f: f['device_ns'])
     if not left or not right:
@@ -107,9 +129,14 @@ def delete_session(root, session_id):
     return {'deleted':session_id,'path':str(session)}
 
 
-def raw_reads(path, kind):
-    with (path/f'{kind}.bin').open('rb') as raw, (path/f'{kind}-reads.csv').open(encoding='utf-8-sig') as log:
-        for row in csv.DictReader(log):
+def raw_reads(path, kind, *, index_bytes=None):
+    with (path/f'{kind}.bin').open('rb') as raw, (path/f'{kind}-reads.csv').open('rb') as log:
+        if index_bytes is None:
+            from io import TextIOWrapper
+            rows = TextIOWrapper(log, encoding='utf-8-sig')
+        else:
+            rows = StringIO(log.read(index_bytes).decode('utf-8-sig'))
+        for row in csv.DictReader(rows):
             n=int(row['length']);offset=int(row['offset'])
             if n<0 or n>8_000_000:raise ValueError('Invalid raw read length')
             raw.seek(offset);data=raw.read(n)
@@ -120,11 +147,24 @@ def raw_reads(path, kind):
 REVIEW_DRAFT = 'capture-preview.json'
 
 
-def process_session(path, config, progress=lambda _:None, infer_pose=True, *, publish_quality=True):
+def process_session(path, config, progress=lambda _:None, infer_pose=True, *, publish_quality=True, decoded_frames=None):
     path=Path(path);meta=read_json(path/'metadata.json')
     if meta['status']=='recording':raise ValueError('请先停止录制')
     target=path/'derived'
-    if (target/'quality.json').exists():return read_json(target/'quality.json')
+    from ego_capture.stereo_display import build_stereo_display, load_stereo_display, StereoDisplayWriter
+    check = getattr(progress, 'check_cancelled', lambda: None)
+
+    def with_display_cache(result):
+        if load_stereo_display(path) is None:
+            progress('正在准备共享双目回放缓存')
+            try:
+                build_stereo_display(path, config['minimum_free_bytes'], check=check)
+            except (OSError, ValueError, KeyError, RuntimeError):
+                pass
+        return result
+
+    if (target/'quality.json').exists():
+        return with_display_cache(read_json(target/'quality.json'))
     draft_path = target / REVIEW_DRAFT
     if draft_path.is_file():
         draft = read_json(draft_path)
@@ -132,7 +172,7 @@ def process_session(path, config, progress=lambda _:None, infer_pose=True, *, pu
         if draft.get('session_id') == meta['session_id'] and (not infer_pose or pose_ready):
             if publish_quality:
                 dump_json(target / 'quality.json', draft)
-            return draft
+            return with_display_cache(draft)
     target.mkdir(exist_ok=True)
     for cam in (0,1):(target/f'cam{cam}').mkdir(exist_ok=True)
     parser=VisioDecoder();video=[VideoDecoder(),VideoDecoder()];last_bucket=[None,None];frames=[];poses=[]
@@ -152,14 +192,19 @@ def process_session(path, config, progress=lambda _:None, infer_pose=True, *, pu
         for cam in (0, 1):
             (calibration_dir / f'cam{cam}').mkdir(parents=True, exist_ok=True)
     task_range = recorded_task_range(meta)
+    pauses = paused_ranges(meta)
+    display = StereoDisplayWriter(path, config['minimum_free_bytes'])
     try:
         for data,host,mono in raw_reads(path,'camera'):
+            check()
             processing_limit=float(config.get('processing_max_seconds',max(900.,min(7200.,float(meta.get('duration_s',0))*3))))
             if time.monotonic()-start>processing_limit:raise ValueError('QC processing time limit reached; original recording retained')
             for msg in parser.feed(data,host,mono):
                 c=parser.channels.get(msg.stream_id,{})
                 if c.get('schema')!='foxglove.CompressedVideo':continue
                 cam=0 if c['topic'].endswith('/0') else 1
+                if decoded_frames is not None and decoded_frames.enabled:
+                    decoded_frames.add_packet(cam, msg, origin)
                 clocks = packet_clocks[cam]
                 clocks[msg.device_ns] = (msg.host_ns, msg.host_mono_ns)
                 if len(clocks) > 256:
@@ -172,19 +217,27 @@ def process_session(path, config, progress=lambda _:None, infer_pose=True, *, pu
                         continue
                     frame_host, frame_mono = frame_clock
                     receipt_s = (frame_mono - origin) / 1e9
+                    if is_paused(receipt_s, pauses):
+                        continue
+                    display.add(cam, decoded, receipt_s, frame_mono)
                     part = next((label for label, (lo, hi) in calibration_windows.items()
                                  if lo <= receipt_s < hi), None)
                     bucket = int(stamp / 1e9 * fps)
                     sampled = bucket != last_bucket[cam]
+                    cache = decoded_frames is not None and decoded_frames.enabled
+                    if not sampled and part is None and not cache:
+                        continue
+                    bgr = decoded.to_ndarray(format='bgr24')
+                    if cache:
+                        decoded_frames.add_frame(cam, stamp, bgr)
                     if not sampled and part is None:
                         continue
-                    rgb = decoded.to_ndarray(format='rgb24')
-                    h,w = rgb.shape[:2]
+                    h,w = bgr.shape[:2]
                     scale = min(1., 960 / w)
-                    im = cv2.resize(rgb, (round(w*scale),round(h*scale)))
+                    im = cv2.resize(bgr, (round(w*scale),round(h*scale)))
                     if part:
                         review = calibration_dir / f'cam{cam}/{stamp}.jpg'
-                        cv2.imencode('.jpg', cv2.cvtColor(im,cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY,85])[1].tofile(review)
+                        cv2.imencode('.jpg', im, [cv2.IMWRITE_JPEG_QUALITY,85])[1].tofile(review)
                         written += review.stat().st_size
                         calibration_frames.append(dict(cam=f'cam{cam}', part=part, device_ns=str(stamp),
                                                        source_s=stamp/1e9, receipt_s=receipt_s))
@@ -192,18 +245,61 @@ def process_session(path, config, progress=lambda _:None, infer_pose=True, *, pu
                         continue
                     last_bucket[cam] = bucket
                     name=f'cam{cam}/{stamp}.jpg';file=target/name
-                    cv2.imwrite(str(file),cv2.cvtColor(im,cv2.COLOR_RGB2BGR),[cv2.IMWRITE_JPEG_QUALITY,88]);written+=file.stat().st_size
+                    cv2.imwrite(str(file),im,[cv2.IMWRITE_JPEG_QUALITY,88]);written+=file.stat().st_size
                     record={'cam':cam,'device_ns':stamp,'host_ns':frame_host,'host_mono_ns':frame_mono,'t_s':(frame_mono-origin)/1e9,
                             'image':name,'raw_width':w,'raw_height':h,'derived_width':im.shape[1],'derived_height':im.shape[0],
                             'intrinsic_scale_xy':[scale,scale]}
                     frames.append(record)
                     if cam==0 and pose_model:
-                        pose=pose_model.infer(rgb,stamp,frame_host,frame_mono);pose['t_s']=record['t_s'];poses.append(pose)
+                        pose=pose_model.infer(cv2.cvtColor(bgr,cv2.COLOR_BGR2RGB),stamp,frame_host,frame_mono);pose['t_s']=record['t_s'];poses.append(pose)
                     if len(frames)%50==0:
-                        progress(f'已处理 {len(frames)} 个抽样图像')
+                        duration = float(meta.get('duration_s') or 0)
+                        portion = f' · {min(100, max(0, 100*receipt_s/duration)):.0f}%' if duration else ''
+                        progress(f'双目解码{portion} · 已抽取 {len(frames)} 张预览')
                         if written>2*1024**3 or shutil.disk_usage(path).free<config['minimum_free_bytes']:raise ValueError('达到处理存储上限')
+        cache_for_world = decoded_frames is not None and decoded_frames.enabled
+        if cache_for_world or display.enabled:
+            for eye, decoder in enumerate(video):
+                if decoder.ready:
+                    for pending in decoder.codec.decode(None):
+                        clock = packet_clocks[eye].pop(pending.pts, None)
+                        if clock is None or is_paused((clock[1] - origin) / 1e9, pauses):
+                            continue
+                        display.add(eye, pending, (clock[1] - origin) / 1e9, clock[1])
+                        if cache_for_world and decoded_frames.enabled:
+                            decoded_frames.add_frame(eye, pending.pts, pending.to_ndarray(format='bgr24'))
+            if cache_for_world:
+                decoded_frames.finish()
+        try:
+            display.publish()
+        except (OSError, ValueError, KeyError):
+            pass
+        task_frames = (frames if not calibration_windows else
+                       [f for f in frames if task_range and task_range[0] <= f['t_s'] < task_range[1]])
+        paired, device_deltas, receipt_deltas, duplicate_pairs = pair_stereo_frames(
+            (f for f in task_frames if f['cam']==0), (f for f in task_frames if f['cam']==1), pauses=pauses)
+        if calibration_windows:
+            (calibration_dir/'frames.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in calibration_frames),
+                                                        encoding='utf-8')
+        # Keep host-time navigation ordered even when serial reads tie or arrive out of device order.
+        paired.sort(key=lambda row: (row['host_mono_ns'], row['device_ns']))
+
+        indexes = [('frames.jsonl', frames), ('paired_frames.jsonl', paired), ('hand_pose.jsonl', poses)]
+        if calibration_windows:
+            # Task QC excludes calibration periods, but the spatial origin belongs to the whole recording.
+            full_pairs, *_ = pair_stereo_frames((f for f in frames if f['cam'] == 0),
+                                                (f for f in frames if f['cam'] == 1), pauses=pauses)
+            full_pairs.sort(key=lambda row: (row['host_mono_ns'], row['device_ns']))
+            indexes.append(('recording-paired-frames.jsonl', full_pairs))
+        for name, items in indexes:
+            (target/name).write_text(''.join(json.dumps(x,ensure_ascii=False,allow_nan=False)+'\n' for x in items),encoding='utf-8')
         glove=GloveDecoder();signals=[];raw_values=[];times=[]
-        offsets=config['contact_byte_offsets']
+        cal=read_json(path/'calibration.json')
+        saved_offsets = cal.get('touch_offsets')
+        offsets = config['contact_byte_offsets'] if saved_offsets is None else saved_offsets
+        if (not isinstance(offsets, list) or not offsets
+                or any(type(i) is not int or not 0 <= i < GLOVE_FRAME_SIZE for i in offsets)):
+            raise ValueError('Invalid touch offsets for the glove analysis layout')
         if 'left' in sides:
             for data,host,mono in raw_reads(path,'glove'):
                 for raw,end in glove.feed(data):
@@ -222,25 +318,41 @@ def process_session(path, config, progress=lambda _:None, infer_pose=True, *, pu
                     right_times.append((mono-origin)/1e9)
             if not right_times:
                 raise ValueError('右手手套记录中没有有效帧')
+            right_times = [stamp for stamp in right_times if not is_paused(stamp, pauses)]
             np.savez_compressed(target/'glove_right_signals.npz', time_s=np.asarray(right_times))
-        values=np.asarray(raw_values,dtype=float).reshape(-1,len(offsets));times=np.array(times);cal=read_json(path/'calibration.json')
+        values=np.asarray(raw_values,dtype=float).reshape(-1,len(offsets));times=np.array(times)
+        if pauses:
+            retained = np.ones(len(times), dtype=bool)
+            for start_s, end_s in pauses:
+                retained &= (times < start_s) | (times >= end_s)
+            times, values = times[retained], values[retained]
         if calibration_windows:
             task_samples = ((times >= task_range[0]) & (times < task_range[1])) if task_range else np.zeros(len(times), dtype=bool)
         else:
             task_samples = np.ones(len(times), dtype=bool)
         task_times = times[task_samples]
-        baseline=cal.get('touch_baseline')
+        baseline=cal.get('touch_baseline') if saved_offsets is not None else None
+        if baseline is not None and np.shape(baseline) != (len(offsets),):
+            raise ValueError('Recorded touch baseline does not match its channel offsets')
         baseline_source='captured_rest_calibration'
         if not times.size:
             score = np.empty(0)
-            baseline_source = 'left_not_recorded'
+            baseline_source = 'no_unpaused_left_samples' if 'left' in sides else 'left_not_recorded'
         else:
             if baseline is None:
                 baseline_mask = task_samples & (times <= task_times[0] + 2) if len(task_times) else (times <= times[0] + 2)
                 baseline=np.median(values[baseline_mask],axis=0);baseline_source='first_two_seconds_unverified'
             score=np.median(np.maximum(values-np.asarray(baseline),0),axis=1)
         intervals=[];active=False;on=None;change=0
-        for t,s in zip(task_times,score[task_samples]):
+        resume_times = [stop for _, stop in pauses]
+        blocks = np.searchsorted(resume_times, task_times, side='right')
+        previous_block, previous_t = 0, None
+        for t,s,block in zip(task_times,score[task_samples],blocks):
+            if block != previous_block:
+                if on is not None:
+                    intervals.append([on, float(previous_t)])
+                active, on, change = False, None, 0
+            previous_block, previous_t = block, t
             desired=s>config['contact_off_delta'] if active else s>=config['contact_on_delta']
             change=change+1 if desired!=active else 0
             if change>=3:
@@ -248,25 +360,19 @@ def process_session(path, config, progress=lambda _:None, infer_pose=True, *, pu
                 if active:on=float(t)
                 elif on is not None:intervals.append([on,float(t)]);on=None
         if on is not None:intervals.append([on,float(task_times[-1])])
-        labels=np.asarray(config.get('contact_channel_map',[]),dtype='U')
+        # A receiving station can have a different glove, even with the same wire layout.
+        labels = cal.get('touch_channel_labels') if saved_offsets is not None else None
+        map_source = cal.get('touch_channel_map_source', 'unconfirmed') if saved_offsets is not None else 'unconfirmed'
+        if labels and (not isinstance(labels, list) or len(labels) != len(offsets)):
+            labels, map_source = [], 'recorded_label_count_mismatch'
+        labels = np.asarray(labels or [], dtype='U')
         np.savez_compressed(target/'glove_signals.npz',time_s=times,raw_values=values.astype(np.uint8),score=score,
                             byte_offsets=offsets,channel_labels=labels,
-                            channel_map_source=np.asarray(config.get('contact_channel_map_source','unconfirmed')))
-        task_frames = (frames if not calibration_windows else
-                       [f for f in frames if task_range and task_range[0] <= f['t_s'] < task_range[1]])
-        paired, device_deltas, receipt_deltas, duplicate_pairs = pair_stereo_frames(
-            (f for f in task_frames if f['cam']==0), (f for f in task_frames if f['cam']==1))
-        if calibration_windows:
-            (calibration_dir/'frames.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in calibration_frames),
-                                                        encoding='utf-8')
-        # Keep host-time navigation ordered even when serial reads tie or arrive out of device order.
-        paired.sort(key=lambda row: (row['host_mono_ns'], row['device_ns']))
-
-        for name,items in [('frames.jsonl',frames),('paired_frames.jsonl',paired),('hand_pose.jsonl',poses)]:
-            (target/name).write_text(''.join(json.dumps(x,ensure_ascii=False,allow_nan=False)+'\n' for x in items),encoding='utf-8')
+                            channel_map_source=np.asarray(map_source))
         quality={'session_id':meta['session_id'],'camera_valid_messages':parser.good,'camera_invalid_or_partial':parser.bad,
-                 'glove_valid_frames':glove.good,'glove_checksum_failures':glove.bad,'sampled_images':len(frames),
-                 'glove_right_valid_frames':right.good,'glove_right_checksum_failures':right.bad,
+                 'glove_valid_frames':len(times) if pauses else glove.good,'glove_checksum_failures':glove.bad,'sampled_images':len(frames),
+                 'glove_right_valid_frames':len(right_times) if pauses and 'right' in sides else right.good,
+                 'glove_right_checksum_failures':right.bad,
                  # Two clock bases, reported separately and never merged into a synchronisation claim.
                  # `device` is the camera's own sampled timestamp (the window the pairing decision uses)
                  # and `receipt` is when this host received each message; neither is an exposure time.
@@ -290,10 +396,19 @@ def process_session(path, config, progress=lambda _:None, infer_pose=True, *, pu
                  'clock_alignment':'host_receipt_not_sensor_sync','processing_seconds':time.monotonic()-start,
                  'raw_sha256':{kind:sha256_file(path/f'{kind}.bin') for kind in
                                ('camera', 'glove', *(['glove_right'] if 'right' in sides else []))}}
+        try:   # 2026-12-01: which glove <-> video time model applies (ego_capture.time_model; display / provenance)
+            from ego_capture.time_model import effective as _time_model
+            _m = _time_model(path, meta)
+            quality['timeModel'] = dict(sha256=_m['sha256'], source=_m['source'], state=_m['state'],
+                                        acceptPostHoc=_m['acceptPostHoc'], pendingReviews=_m['pendingReviews'])
+        except Exception as error:      # the QC report never fails on it
+            quality['timeModel'] = dict(state='unavailable', reason=str(error))
+        check()
         dump_json(target / ('quality.json' if publish_quality else REVIEW_DRAFT), quality)
         progress('画面与触觉数据已准备')
         return quality
     finally:
+        display.close()
         if pose_model:pose_model.close()
 
 

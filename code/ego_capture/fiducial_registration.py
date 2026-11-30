@@ -117,12 +117,27 @@ def marker_png(pixels: int = 1024) -> bytes:
 
 # ---------------------------------------------------------------- detection + pose
 
-def detect_marker(corners_image_bgr):
+# 2026-12-01: relaxed set for the fixed EXO camera (small, slightly blurred wrist tags; dry run on 009 auto-04: +8 of 144
+# no-marker frames, no wrong ids). Used only where a caller asks for it (exo_wrists); the head path is unchanged.
+RELAXED_DETECTOR = dict(adaptiveThreshWinSizeMin=3, adaptiveThreshWinSizeMax=53, adaptiveThreshWinSizeStep=4,
+                        minMarkerPerimeterRate=.008, polygonalApproxAccuracyRate=.05, minCornerDistanceRate=.02,
+                        perspectiveRemovePixelPerCell=8, perspectiveRemoveIgnoredMarginPerCell=.2,
+                        maxErroneousBitsInBorderRate=.5, errorCorrectionRate=.8)
+
+
+def detect_marker(corners_image_bgr, *, refine=False, relaxed=False):
     """Detect the fixed-tag marker; return a list of corner sets, never a guess."""
     import cv2
 
     dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
     parameters = cv2.aruco.DetectorParameters()
+    if refine:
+        parameters.minMarkerPerimeterRate = .015
+        parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        parameters.cornerRefinementWinSize = 3
+    if relaxed:
+        for name, value in RELAXED_DETECTOR.items():
+            setattr(parameters, name, value)
     detector = cv2.aruco.ArucoDetector(dictionary, parameters)
     image = np.asarray(corners_image_bgr)
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -165,6 +180,25 @@ def marker_pose_cam(corners_px, camera, side_m=MARKER_SIDE_M):
     matrix, _jacobian = cv2.Rodrigues(np.asarray(rvec).reshape(3, 1))
     projected, _ = cv2.projectPoints(object_points, rvec, tvec, virtual_k, None)
     error_px = float(np.linalg.norm(np.asarray(projected).reshape(4, 2) - virtual_px))
+    # 2026-12-01: the other planar-square solution (IPPE), when it differs from the chosen one by > 15 deg; a caller with
+    # a temporal prior (world_frame single-tag mono frames) picks between them. The chosen pose itself is unchanged.
+    alternatives = []
+    try:
+        _n, rvecs, tvecs, _errs = cv2.solvePnPGeneric(object_points, virtual_px, virtual_k, None, flags=cv2.SOLVEPNP_IPPE)
+    except cv2.error:
+        rvecs, tvecs = (), ()
+    for rv, tv in zip(rvecs, tvecs):
+        other = cv2.Rodrigues(np.asarray(rv).reshape(3, 1))[0]
+        if (np.asarray(object_points) @ other.T + np.asarray(tv).reshape(3))[:, 2].min() <= 0:
+            continue
+        angle = np.degrees(np.arccos(np.clip((np.trace(np.asarray(matrix).T @ other) - 1) / 2, -1, 1)))
+        if angle > 15:
+            proj, _ = cv2.projectPoints(object_points, rv, tv, virtual_k, None)
+            alternatives.append({'matrix': np.asarray(other, dtype=float),
+                                 'translation_m': np.asarray(tv, dtype=float).reshape(3),
+                                 'reprojection_error_px': float(np.linalg.norm(np.asarray(proj).reshape(4, 2) - virtual_px)),
+                                 'angle_to_chosen_deg': float(angle)})
+    alternatives = sorted(alternatives, key=lambda a: a['reprojection_error_px'])[:1]
     return {'matrix': np.asarray(matrix, dtype=float),
             'translation_m': np.asarray(tvec, dtype=float).reshape(3),
             'convention': pipeline.FRAME_CONVENTION,
@@ -178,7 +212,8 @@ def marker_pose_cam(corners_px, camera, side_m=MARKER_SIDE_M):
             'planar_ambiguity_note': ('a single-view planar square has an inherent two-solution '
                                       'pose ambiguity; the front-facing solution is chosen, and '
                                       'the other eye is the independent check against a flip'),
-            'marker_spec': marker_spec()}
+            'marker_spec': marker_spec(),
+            'ambiguous_alternatives': alternatives}
 
 
 def invert_transform(transform: dict) -> dict:

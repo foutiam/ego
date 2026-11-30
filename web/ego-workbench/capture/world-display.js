@@ -82,7 +82,62 @@
         opacity:age<=expiry-150?1:(expiry-age)/150};
     }
   }
+  class WristDisplay {
+    constructor() { this.context = null; this.rows = {}; this.last = {}; }
+    update(context, rows, exposure, age, now) {
+      if (context !== this.context) {
+        this.context = context;
+        this.last = {};
+      }
+      this.rows = rows || {};
+      for (const side of ['left', 'right']) {
+        const hand = this.rows[side];
+        if (hand?.wrist && exposure && Number.isFinite(age) && age < 650) {
+          if (this.last[side]?.exposure !== exposure)
+            this.last[side] = {hand, exposure, at:now-age, received:now};
+        } else if (hand?.status && hand.status !== 'no_marker') {
+          // Conflicting measurement invalidates a hold immediately.
+          delete this.last[side];
+        }
+      }
+    }
+    sample(now) {
+      const visible = {};
+      for (const [side, row] of Object.entries(this.last)) {
+        const holding = !this.rows[side]?.wrist || now - row.received > 260;
+        const lifetime = now - row.at;
+        if (lifetime < 650 && (!holding || now - row.received < 350)) {
+          visible[side] = {...row.hand, holding};
+        }
+      }
+      return visible;
+    }
+  }
+
+  function cameraProjector(lens, width, height) {
+    if (!lens?.K || lens.model !== 'fisheye') return () => null;
+    const [imageWidth, imageHeight] = lens.image_size;
+    const scale = Math.min(width / imageWidth, height / imageHeight);
+    const offsetX = (width - scale * imageWidth) / 2, offsetY = (height - scale * imageHeight) / 2;
+    const [[fx, skew, cx], [, fy, cy]] = lens.K;
+    const [k1,k2,k3,k4] = lens.D;
+    return point => {
+      const [x,y,z] = lens.fromCam0 ? lens.fromCam0.slice(0,3).map(([a,b,c,d]) =>
+        a * point[0] + b * point[1] + c * point[2] + d) : point;
+      if (z <= .015) return null;
+      const r = Math.hypot(x,y) / z;
+      const theta = Math.atan(r), t2 = theta * theta;
+      const factor = r > 1e-9 ? theta * (1 + t2 * (k1 + t2 * (k2 + t2 * (k3 + t2 * k4)))) / r : 1;
+      const u = (fx * x + skew * y) * factor / z + cx;
+      const v = fy * y * factor / z + cy;
+      if (u < 0 || v < 0 || u > imageWidth || v > imageHeight) return null;
+      return [offsetX + scale * u, offsetY + scale * v];
+    };
+  }
+
+  WorldDisplay.cameraProjector = cameraProjector;
   WorldDisplay.EgoDisplay = EgoDisplay;
+  WorldDisplay.WristDisplay = WristDisplay;
   if (typeof module !== 'undefined' && module.exports) module.exports = WorldDisplay;
   else root.WorldDisplay = WorldDisplay;
 })(globalThis);

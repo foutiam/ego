@@ -104,15 +104,15 @@ def _elapsed(session):
 def status(app, session_id=None):
     with app.devices.lock:
         current = app.devices.session
-        if not session_id and current and current.metadata.get('capture_mode') == 'guided':
+        if not session_id and current:
             session_id = current.id
         result = dict(recipe=recipe(INTERACTION_MODE), manifest=None, recording=False)
         if session_id:
             path = session_path(app.root, session_id)
+            if current and current.id == session_id:
+                result.update(recording=True, session_id=current.id, elapsed_s=_elapsed(current))
             if (path / FILE).exists():
                 result['manifest'] = _read(path)
-                result['recording'] = bool(current and current.id == session_id)
-                result['elapsed_s'] = _elapsed(current) if result['recording'] else None
                 if not result['recording'] and result['manifest']['status'] == 'recording':
                     result['manifest'].update(status='interrupted', active_id=None)
                     for entry in result['manifest']['segments']:
@@ -135,7 +135,11 @@ def begin(app, data):
         if expected and (not session or session.id != expected):
             raise ValueError('这条时间轴已结束；请点击「新建下一条时间轴」后再录制。')
         if session and session.metadata.get('capture_mode') != 'guided':
-            raise ValueError('普通录制正在进行，请先停止并保存，再开始分项采集。')
+            if mode != INTERACTION_MODE or expected != session.id:
+                raise ValueError('请在当前录制中新增段落。')
+        previous_id = data.get('previous_segment_id')
+        if previous_id and not expected:
+            raise ValueError('切换段落需要当前录制编号。')
         if not session:
             if mode == INTERACTION_MODE:
                 object_id = _interaction_object_id(data.get('object_id'))
@@ -152,31 +156,41 @@ def begin(app, data):
                             operation_split_scope='within_object_not_object_disjoint')
             dev.start_recording(metadata)
             session = dev.session
+        if not (session.path / FILE).exists():
+            metadata = session.metadata
+            profile = metadata.get('object_profile') or dict(
+                object_id=metadata['object_id'], material=metadata.get('material', 'unknown'),
+                source='recording_metadata')
             manifest = dict(schema='guided-capture-v1', session_id=session.id, status='recording',
                             profile=copy.deepcopy(profile), recipe=recipe(mode), segments=[], active_id=None,
                             raw_capture='continuous_until_finish',
                             marker_evidence='operator_task_boundaries_not_contact_or_success_ground_truth')
         else:
             manifest = _read(session.path)
-            requested_object = data.get('object_id')
-            if requested_object is not None and mode == INTERACTION_MODE:
-                requested_object = _interaction_object_id(requested_object)
-            if requested_object is not None and requested_object != manifest['profile']['object_id']:
-                raise ValueError('同一时间轴对应同一个物体。更换物体前请先保存整条时间轴。')
+        requested_object = data.get('object_id')
+        if requested_object is not None and mode == INTERACTION_MODE:
+            requested_object = _interaction_object_id(requested_object)
+        if requested_object is not None and requested_object != manifest['profile']['object_id']:
+            raise ValueError('同一时间轴对应同一个物体。更换物体前请先保存整条时间轴。')
         active = next((s for s in manifest['segments'] if s['id'] == manifest['active_id']), None)
-        if active:
-            if active['key'] == details['key']:
-                return status(app, session.id)
-            raise ValueError('请先结束当前格子的录制。')
+        if active and active['key'] == details['key']:
+            return status(app, session.id)
+        if (active and active['id'] != previous_id) or (previous_id and not active):
+            raise ValueError('当前段落已变更，请刷新后重试。')
         if any(s['key'] == details['key'] and s['status'] == 'recorded' and not s.get('deleted')
                for s in manifest['segments']):
             raise ValueError('该格子已采集；请用＋增加，或先移除该片段。')
+        boundary = _elapsed(session)
+        if active:
+            _complete_segment(active, boundary)
         entry = dict(details, id=uuid.uuid4().hex, status='recording', deleted=False,
-                     start_s=_elapsed(session), end_s=None, observed_outcome=None,
+                     start_s=boundary, end_s=None, observed_outcome=None,
                      contact_verified=False, behavior_reviewed=False)
         manifest['segments'].append(entry)
         manifest['active_id'] = entry['id']
         dump_json(session.path / FILE, manifest)
+        if active:
+            session.event('guided_segment_end', segment_id=active['id'], slot_key=active['key'])
         session.event('guided_segment_start', segment_id=entry['id'], **details)
         return status(app, session.id)
 
@@ -215,6 +229,10 @@ def annotate(app, data):
         return status(app, manifest['session_id'])
 
 
+def _complete_segment(entry, boundary):
+    entry.update(end_s=boundary, duration_s=boundary - entry['start_s'], status='recorded')
+
+
 def end(app, data):
     with app.devices.lock:
         session = app.devices.session
@@ -228,8 +246,7 @@ def end(app, data):
             return status(app, session.id)
         if manifest['active_id'] != entry['id']:
             raise ValueError('Active segment changed')
-        entry.update(end_s=_elapsed(session), status='recorded')
-        entry['duration_s'] = entry['end_s'] - entry['start_s']
+        _complete_segment(entry, _elapsed(session))
         manifest['active_id'] = None
         dump_json(session.path / FILE, manifest)
         session.event('guided_segment_end', segment_id=entry['id'], slot_key=entry['key'])
@@ -271,15 +288,21 @@ def finish(app, data):
         return status(app, data.get('session_id'))
 
 
-def close_manifest(session, reason):
+def close_manifest(session, reason, boundary=None):
     """Finalize task state also on device loss, safety limits and server shutdown."""
     if not (session.path / FILE).exists():
         return
     manifest = _read(session.path)
+    if boundary is None:
+        boundary = _elapsed(session)
     for entry in manifest['segments']:
         if entry['status'] == 'recording':
-            entry.update(end_s=_elapsed(session), status='interrupted', stop_reason=reason)
-            entry['duration_s'] = entry['end_s'] - entry['start_s']
+            if reason == '用户停止':
+                _complete_segment(entry, boundary)
+                session.event('guided_segment_end', segment_id=entry['id'], slot_key=entry['key'])
+            else:
+                entry.update(end_s=boundary, status='interrupted', stop_reason=reason)
+                entry['duration_s'] = entry['end_s'] - entry['start_s']
     manifest.update(status='saved', active_id=None, stop_reason=reason)
     dump_json(session.path / FILE, manifest)
     session.metadata['guided_capture'] = dict(file=FILE,

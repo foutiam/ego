@@ -5,11 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>01 · 片段输入 · Ego 交互数据工作台</title>
 <link rel="stylesheet" href="/ego-capture/style.css">
-<link rel="stylesheet" href="/workflow/workflow.css">
+<link rel="stylesheet" href="/workflow/workflow.css?v=3">
+<link rel="stylesheet" href="/workflow/input-recording.css?v=1">
 <script src="/ego-capture/review_event_view.js" defer></script>
-<script src="/workflow/input-timeline.js" defer></script>
+<script src="/workflow/input-timeline.js?v=3" defer></script>
 <script src="/workflow/input-events.js" defer></script>
-<script src="/workflow/workflow.js" defer></script>
+<script src="/workflow/input-recording.js?v=1" defer></script>
+<script src="/workflow/workflow.js?v=3" defer></script>
 </head>
 <body>
 <nav class="capture-tools" aria-label="工作台">
@@ -18,13 +20,17 @@
 </nav>
 <main>
   <ol class="nodes" aria-label="工作流节点">
-    <li aria-current="step">01 · 片段输入</li>
-    <li title="尚未发布">02 · 物体追踪</li><li title="尚未发布">03 · 骨架与手型</li>
-    <li title="尚未发布">04 · 原动作物理还原</li><li title="尚未发布">05 · 目标手与重定向</li>
-    <li title="尚未发布">06 · 仿真完善与演化</li><li title="尚未发布">07 · 目标物体配置</li>
-    <li title="尚未发布">08 · 目标环境与初态</li>
+    <li aria-current="step"><a href="#input">01 · 片段输入</a></li>
+    <li aria-disabled="true">02 · 物体追踪候选</li>
+    <li aria-disabled="true">03 · 骨架与手型拟合</li>
+    <li aria-disabled="true">04 · 原动作物理还原</li>
+    <li aria-disabled="true">05 · 动作重定向</li>
+    <li aria-disabled="true">06 · 交互物体</li>
+    <li aria-disabled="true">07 · 环境与初态</li>
+    <li aria-disabled="true">08 · 交互泛化</li>
+    <li aria-disabled="true">09 · 最终输出</li>
   </ol>
-  <section class="card input">
+  <section class="card input" id="input">
     <div class="toolbar">
       <label>片段 <select id="clip" disabled><option value="">正在读取</option></select></label>
       <button id="refresh" type="button" class="small">刷新</button>
@@ -34,8 +40,9 @@
     <div id="preview" hidden>
       <div class="input-media">
         <div class="previews">
-          <figure><figcaption>CAM0 · 左眼</figcaption><img id="cam0" alt="CAM0 原始录制画面"></figure>
-          <figure><figcaption>CAM1 · 右眼</figcaption><img id="cam1" alt="CAM1 原始录制画面"></figure>
+          <figure><figcaption id="eyeLabel0">CAM0</figcaption><img id="cam0" alt="CAM0 原始录制画面"></figure>
+          <figure><figcaption id="eyeLabel1">CAM1</figcaption><img id="cam1" alt="CAM1 原始录制画面"></figure>
+          <div id="exoViews" class="input-exo-views" hidden></div>
         </div>
         <div class="input-transport">
           <button id="play" type="button">播放</button>
@@ -45,6 +52,9 @@
           <output id="frameCount" for="frame"></output>
         </div>
         <p id="time" class="muted"></p>
+        <details class="input-recording-fold"><summary>录制与标定详情</summary>
+          <div id="recordingDetails" class="input-recording-details" hidden></div>
+        </details>
         <section id="tactile" class="input-timeline" aria-labelledby="inputTactileTitle" hidden></section>
       </div>
       <aside id="events" class="input-events" aria-labelledby="pipelineInputEventTitle" hidden></aside>

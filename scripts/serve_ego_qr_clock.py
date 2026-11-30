@@ -36,6 +36,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        # 2026-12-01: iPad tap sync (qr_display.record_taps); the only write on this LAN listener
+        if urlsplit(self.path).path != '/qr-touch':
+            self.send_error(404)
+            return
+        from ego_capture.qr_display import record_taps
+        length = int(self.headers.get('Content-Length') or 0)
+        try:
+            if not 0 < length <= 16384:
+                raise ValueError('body size')
+            body = json.dumps(record_taps(self.rfile.read(length))).encode('utf-8')
+            code = 200
+        except (ValueError, TypeError) as error:
+            body, code = json.dumps({'error': str(error)}).encode('utf-8'), 400
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, *_):
         pass
 

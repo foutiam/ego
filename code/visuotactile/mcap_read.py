@@ -11,6 +11,7 @@ stays the authoritative capture (as `storage.Session` states).
 """
 from __future__ import annotations
 
+import mmap
 import struct
 from pathlib import Path
 
@@ -22,13 +23,20 @@ def _read_string(blob, offset):
     return blob[offset + 4:offset + 4 + size].decode('utf-8', 'replace'), offset + 4 + size
 
 
-def iter_messages(path):
+def iter_messages(path, *, topics=None):
     """Yield `{'topic', 'schema', 'sequence', 'device_ns', 'payload'}` per message.
 
     Records are read in file order. `device_ns` is the timestamp the writer stamped from
     the device, which is what makes the recorded order checkable.
     """
-    data = Path(path).read_bytes()
+    with Path(path).open('rb') as stream:
+        if stream.read(8) != MAGIC:
+            raise ValueError('not an MCAP stream (bad magic)')
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            yield from _records(data, topics)
+
+
+def _records(data, topics):
     if data[:8] != MAGIC:
         raise ValueError('not an MCAP stream (bad magic)')
     schemas = {}
@@ -37,8 +45,13 @@ def iter_messages(path):
     while offset < len(data) - 8:
         opcode = data[offset]
         size = struct.unpack('<Q', data[offset + 1:offset + 9])[0]
-        body = data[offset + 9:offset + 9 + size]
-        offset += 9 + size
+        start = offset + 9
+        offset = start + size
+        if offset > len(data):
+            raise ValueError('truncated MCAP record')
+        if opcode not in (3, 4, 5):
+            continue
+        body = data[start:offset] if opcode != 5 else data[start:start+22]
         if opcode == 3:
             schema_id = struct.unpack('<H', body[:2])[0]
             name, cursor = _read_string(body, 2)
@@ -53,11 +66,11 @@ def iter_messages(path):
         elif opcode == 5:
             channel_id, sequence, device_ns = struct.unpack('<HIQ', body[:14])
             channel = channels.get(channel_id)
-            if channel is None:
+            if channel is None or (topics is not None and channel['topic'] not in topics):
                 continue
             yield {'topic': channel['topic'], 'schema': channel['schema'],
                    'sequence': sequence, 'device_ns': device_ns,
-                   'payload': body[22:]}
+                   'payload': data[start+22:offset]}
 
 
 def channel_summary(path):

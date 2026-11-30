@@ -80,7 +80,7 @@ def validate_config(value):
         raise ValueError('安装参数说明须为不超过 1000 字的文字')
     if config['mount_preview'] and not config['mount_note'].strip():
         raise ValueError('粗量预览需要注明实测初值和未验证的假设')
-    for name, low, high in [('table_square_mm', 15, 40), ('glove_time_offset_ms', -1000, 1000),
+    for name, low, high in [('table_square_mm', *exo_calibration.BOARD_SQUARE_RANGE_MM), ('glove_time_offset_ms', -1000, 1000),
                             ('max_pair_delta_ms', 1, 100), ('max_reprojection_px', .1, 5),
                             ('max_frame_age_ms', 50, 1000)]:
         v = config[name]
@@ -199,7 +199,8 @@ def solve_pose(objects, pixels, K, D, model):
     if len(candidates) > 1:
         angle = np.degrees(np.arccos(np.clip((np.trace(result[:3, :3].T @ candidates[1][1][:3, :3]) - 1)/2, -1, 1)))
         ambiguous = candidates[1][0] - error < .5 and angle > 15
-    return result, dict(reprojection_rms_px=error, ambiguous=bool(ambiguous), points=len(obj))
+    # 2026-12-01: every in-front solution (rms, pose), best first, for callers that resolve the planar ambiguity
+    return result, dict(reprojection_rms_px=error, ambiguous=bool(ambiguous), points=len(obj), candidates=candidates)
 
 
 def detect_scene(gray, K, D, model, config):
@@ -263,7 +264,12 @@ class LiveWorld:
         self.app = app
         self.path = app.root / 'calibration/world-space.json'
         self.lock = threading.RLock()
-        self.config = validate_config(json.loads(self.path.read_text()) if self.path.exists() else {})
+        from .exo_station import square_mm
+        declared = json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
+        square = square_mm(app)
+        if declared.get('table_square_mm') != square:
+            declared.update(table_square_mm=square, table_confirmed=False)
+        self.config = validate_config(declared)
         self.result = dict(available=False, reason='等待实时标定画面')
         self.last_frame = None
         self.last_poll = 0.
@@ -327,17 +333,17 @@ class LiveWorld:
                 self.anchor_samples.clear()
         return self.snapshot()
 
-    def snapshot(self, live=False):
-        # Stream callers only serialize this view. Published nested pose/config
-        # data are immutable; avoid recursively copying them 120 times/second.
-        clone = (lambda value: dict(value) if value is not None else None) if live else deepcopy
+    def snapshot(self, live=False, *, observation_only=False):
+        # Live and recording readers don't mutate published camera/pose data.
+        clone = (lambda value: dict(value) if value is not None else None) if live or observation_only else deepcopy
         with self.lock:
             self.last_poll = time.monotonic()
             out = clone(self.result)
             config = clone(self.config)
-            calibration = dict(collecting=self.collecting, computing=self.calibrating,
-                               samples=len(self.calibration_samples), message=self.calibration_message,
-                               saved_quality=deepcopy(self.saved_quality))
+            if not observation_only:
+                calibration = dict(collecting=self.collecting, computing=self.calibrating,
+                                   samples=len(self.calibration_samples), message=self.calibration_message,
+                                   saved_quality=deepcopy(self.saved_quality))
             anchor = clone(self.anchor)
             requested = self.anchor_requested
         age = (time.monotonic_ns() - out.get('camera_mono_ns', 0))/1e6
@@ -351,6 +357,8 @@ class LiveWorld:
             if out.get('camera_mono_ns'):
                 out['reason'] = '图像已过期，世界系骨架已隐藏'
         out.update(mount_status(config))
+        if observation_only:
+            return dict(out, config=config, table_anchor=anchor)
         if live and out.get('available'):
             # Display articulation at glove rate using the last measured wrist.
             # The time-paired skeleton above remains the recording/API authority.
@@ -597,7 +605,9 @@ class LiveWorld:
                     if spread < .005 and max(angles) < 2:
                         self.anchor = dict(T_world_from_camera=rigid(rotation, ts.mean(axis=0)).tolist(),
                                            locked_host_ns=time.time_ns(), observations=12, source_id=profile['source_id'],
-                                           profile=config['exo_profile'], table_square_mm=config['table_square_mm'])
+                                           profile=config['exo_profile'], table_square_mm=config['table_square_mm'],
+                                           calibratedEyes={k: profile[k] for k in ('eye_a','eye_b','T_b_from_a','layout')},
+                                           stereoProfileSha256=hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest())
                         self.anchor_requested = False
                 result['anchor_frames'] = len(self.anchor_samples)
                 anchor = deepcopy(self.anchor)

@@ -1,0 +1,62 @@
+/* Shared node-01 recording details and external camera cards. */
+.input-recording-details[hidden], .input-exo-views[hidden], .input-exo-card [hidden] { display:none !important; }
+.input-recording-details {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));
+  gap:16px 20px;
+  padding:12px 0 4px;
+}
+.input-info-group { min-width:0; }
+.input-info-group h4 {
+  margin:0 0 6px;
+  padding-bottom:5px;
+  border-bottom:1px solid var(--input-border,var(--line,#2b4052));
+  font-size:13px;
+}
+.input-info-fields { margin:0; display:grid; gap:4px; font-size:12px; }
+.input-info-fields > div { display:grid; grid-template-columns:minmax(84px,.8fr) minmax(0,1.3fr); gap:7px; }
+.input-info-fields dt { color:#a9bac9; }
+.input-info-fields dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.input-info-loading { margin:0; color:#a9bac9; }
+.input-exo-views { display:contents; }
+.input-exo-card {
+  min-width:0;
+  overflow:hidden;
+  border:1px solid var(--input-border,#2b4052);
+  border-radius:6px;
+  background:var(--input-media,#0d1722);
+}
+.input-exo-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:4px 8px;
+  flex-wrap:wrap;
+  min-height:38px;
+  padding:6px 11px;
+}
+.input-exo-head h3 { margin:0; font-size:13px; }
+.input-exo-state { color:#8bddcc; font-size:11px; }
+.input-exo-card[data-sync="raw"] .input-exo-state { color:#dcb687; }
+.input-exo-media {
+  position:relative;
+  display:grid;
+  place-items:center;
+  width:100%;
+  aspect-ratio:16 / 9;
+  background:#0b141d;
+}
+.input-exo-card .input-exo-media :is(img,video) {
+  position:absolute;
+  inset:0;
+  display:block;
+  width:100%;
+  height:100%;
+  object-fit:contain;
+}
+.input-exo-empty { color:#a9bac9; font-size:12px; }
+.input-exo-open { margin:6px 10px; padding:4px 8px; font-size:11px; }
+@media (min-width:1240px) {
+  .pipeline-mode[data-pipeline-stage="input"] #pipelineSourceComparison .source-grid:has(.input-exo-views:not([hidden])),
+  .previews:has(.input-exo-views:not([hidden])) { grid-template-columns:repeat(3,minmax(0,1fr)) !important; }
+}

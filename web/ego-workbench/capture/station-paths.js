@@ -245,6 +245,7 @@
     savedSquare = result.square_mm;
     square.value = savedSquare;
     const profiles = result.profiles;
+    window.dispatchEvent(new CustomEvent('exo-station-updated', {detail:result}));
     const summary = [savedSquare + ' mm'];
     if (profiles.length) summary.push(profiles.length + ' 份内参');
     $('exoStationSummary').textContent = summary.join(' · ');

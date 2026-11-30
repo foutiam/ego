@@ -8,24 +8,77 @@ from pathlib import Path
 import re
 
 from ego_capture import station_paths
-from ego_capture.exo_calibration import BOARD, calibrate_intrinsics, read_profile
+from ego_capture.exo_calibration import BOARD, calibrate_intrinsics, read_profile, validate_board_square
 from visuotactile.pipeline import read_json
 from visuotactile.storage import dump_json
 
 
 SQUARE_KEY = 'exo_square_mm'
+LIVE_PROFILE_KEY = 'live_exo_intrinsics'
 DEFAULT_SQUARE_MM = BOARD['square_m'] * 1000
 IMPORTED_PROFILE = re.compile(r'^(.*?)--([0-9a-f]{16})\.json$')
 
 
-def _valid_square(square_mm):
-    if type(square_mm) not in (int, float) or not 15 <= square_mm <= 40:
-        raise ValueError('请输入 15–40 mm 的实测格长')
-    return round(float(square_mm), 2)
+def validate_square(square_mm):
+    return round(validate_board_square(square_mm), 2)
+
+
+# Board carrier height (2026-11-30, owner): world z = 0 is the board face. A board shown on an iPad lying on the table
+# is ~5.9 mm above the table; a printed board lying flat is 0 (default). Station setting (capture_config
+# board_above_table_mm), recorded into each new recording at capture start (board-carrier.json); a recording's own
+# value set on the QC card (world-settings.json worldAnchor.boardAboveTableMm) wins. 01 delivers it as
+# boardAboveTableM (workflow_delivery.board_above_table); 02 reads it for the table plane.
+BOARD_HEIGHT_KEY = 'board_above_table_mm'
+DEFAULT_BOARD_HEIGHT_MM = 0.0
+CARRIER_FILE = 'board-carrier.json'
+
+
+def validate_board_height(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= float(value) <= 50:
+        raise ValueError('板面高出桌面需在 0–50 mm（平铺的打印板填 0，iPad 当板子填它的厚度，约 5.9）')
+    return round(float(value), 2)
+
+
+def board_height_mm(app):
+    value = read_json(app.config_path).get(BOARD_HEIGHT_KEY)
+    return DEFAULT_BOARD_HEIGHT_MM if value is None else validate_board_height(value)
+
+
+def store_board_height(app, value):
+    value = validate_board_height(value)
+    with app.lock:
+        config = read_json(app.config_path)
+        if config.get(BOARD_HEIGHT_KEY) != value:
+            config[BOARD_HEIGHT_KEY] = value
+            dump_json(app.config_path, config)
+        app.config[BOARD_HEIGHT_KEY] = value
+    return value
+
+
+def record_board_carrier(app, session_id):
+    """Capture start: the station board height into <session>/board-carrier.json (read by 01's board_above_table)."""
+    import datetime
+    value = board_height_mm(app)
+    row = dict(schema='ego-board-carrier-v1', boardAboveTableMm=value, valueM=round(value / 1000, 6), sigmaM=0.0005,
+               source='station_setting', recordedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'))
+    from visuotactile.storage import session_path
+    dump_json(session_path(app.root, session_id) / CARRIER_FILE, row)
+    return row
 
 
 def square_mm(app):
-    return _valid_square(read_json(app.config_path).get(SQUARE_KEY, DEFAULT_SQUARE_MM))
+    value = read_json(app.config_path).get(SQUARE_KEY)
+    if value is None:
+        path = app.root / 'calibration/world-space.json'
+        if path.is_file():
+            try:
+                fixed = read_json(path)
+                if 'table_square_mm' in fixed:
+                    return validate_square(fixed['table_square_mm'])
+            except (OSError, ValueError, AttributeError):
+                pass
+        value = DEFAULT_SQUARE_MM
+    return validate_square(value)
 
 
 def state(app):
@@ -40,23 +93,78 @@ def state(app):
         profiles.append(dict(id=profile_id, label=imported[1] if imported else profile_id,
                              image_size=intrinsics['image_size'], model=intrinsics['model'],
                              holdout_rms_px=intrinsics.get('holdout_rms_px')))
-    return dict(square_mm=square_mm(app),
-                board=dict(columns=BOARD['width'], rows=BOARD['height']), profiles=profiles)
+    return dict(square_mm=square_mm(app), board_above_table_mm=board_height_mm(app),
+                board=dict(columns=BOARD['width'], rows=BOARD['height']), profiles=profiles,
+                live_profiles=app.config.get(LIVE_PROFILE_KEY, {}))
+
+
+def store_square(app, measured):
+    with app.lock:
+        config = read_json(app.config_path)
+        if config.get(SQUARE_KEY) != measured:
+            config[SQUARE_KEY] = measured
+            dump_json(app.config_path, config)
+        app.config[SQUARE_KEY] = measured
 
 
 def save(app, data):
-    measured = _valid_square(data.get('square_mm'))
-    with app.lock:
-        config = read_json(app.config_path)
-        if config.get(SQUARE_KEY, DEFAULT_SQUARE_MM) != measured:
-            config[SQUARE_KEY] = measured
-            dump_json(app.config_path, config)
+    if 'board_above_table_mm' in data:
+        store_board_height(app, data['board_above_table_mm'])
+    if 'square_mm' in data or 'board_above_table_mm' not in data:
+        app.set_table_square(validate_square(data.get('square_mm')))
     return state(app)
 
 
 def _digest(profile):
     data = json.dumps(profile, ensure_ascii=False, sort_keys=True, allow_nan=False)
     return hashlib.sha256(data.encode('utf-8')).hexdigest()[:16]
+
+
+def bind_live_profile(app, role, profile_id):
+    from .live_exo import ROLES
+    from .exo_calibration import load_intrinsics
+
+    if role not in ROLES or not isinstance(profile_id, str):
+        raise ValueError('请选择 EXO 和对应的内参档案')
+    with app.devices.lock, app.lock:
+        if app.devices.session:
+            raise ValueError('录制中不能更换 EXO 内参')
+        saved = read_json(app.config_path)
+        bindings = dict(saved.get(LIVE_PROFILE_KEY) or {})
+        if profile_id:
+            feed = app.devices.exo.feeds.get(role)
+            path = app.exo_intrinsics().get(profile_id)
+            if not feed or path is None:
+                raise ValueError('请先连接该 EXO，并在 00 添加对应内参')
+            profile = read_profile(path)
+            with feed.lock:
+                shape = feed.shape
+            if shape:
+                load_intrinsics(profile, shape)
+            bindings[role] = dict(source_id=feed.source['id'], profile_id=profile_id, sha256=_digest(profile))
+        else:
+            bindings.pop(role, None)
+        saved[LIVE_PROFILE_KEY] = bindings
+        dump_json(app.config_path, saved)
+        app.config[LIVE_PROFILE_KEY] = bindings
+        if app.capture_world is not None:
+            app.capture_world.exo_profile_changed()
+    return dict(live_profiles=bindings)
+
+
+def live_records(app, bindings):
+    if not bindings:
+        return {}
+    profiles = app.exo_intrinsics()
+    records = {}
+    for role, binding in bindings.items():
+        try:
+            profile = read_profile(profiles[binding['profile_id']])
+            if _digest(profile) == binding['sha256']:
+                records[role] = profile
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    return records
 
 
 def import_profiles(app):

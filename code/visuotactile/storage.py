@@ -36,6 +36,57 @@ def recorded_task_range(metadata):
     return None
 
 
+def paused_ranges(metadata, duration=None):
+    """Resolve closed and interrupted pauses in original recording seconds."""
+    saved = metadata.get('excludedRanges')
+    rows = list(saved) if isinstance(saved, (list, tuple)) else []
+    opened = metadata.get('pauseStartedAtS')
+    if not rows and opened is None:
+        return []
+    end = float(metadata['duration_s'] if duration is None else duration)
+    if opened is not None:
+        rows.append([opened, end])
+    valid = []
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) != 2:
+            continue
+        start, stop = row
+        if not all(type(value) in (int, float) and math.isfinite(value) for value in row):
+            continue
+        start, stop = max(0., start), min(stop, end)
+        if start < stop:
+            valid.append((start, stop))
+    merged = []
+    for start, stop in sorted(valid):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(stop, merged[-1][1])
+        else:
+            merged.append([start, stop])
+    return merged
+
+
+def active_ranges(metadata):
+    task = recorded_task_range(metadata)
+    if not task:
+        return []
+    end = task[1]
+    cursor = task[0]
+    ranges = []
+    for start, stop in paused_ranges(metadata):
+        if start >= end:
+            break
+        if start > cursor:
+            ranges.append([cursor, start])
+        cursor = max(cursor, stop)
+    if cursor < end:
+        ranges.append([cursor, end])
+    return ranges
+
+
+def is_paused(time_s, ranges):
+    return any(start <= time_s < end for start, end in ranges)
+
+
 def contact_calibration_windows(metadata):
     if not metadata.get('contact_calibration'):
         return {}

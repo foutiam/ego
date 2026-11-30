@@ -23,9 +23,10 @@ class HandPose:
     never upgrade the reported confidence meaning."""
 
     def __init__(self, side='auto', min_detection=.5, fallback_min_detection=.25,
-                 roi_retry=True, model_factory=None, *, strict_physical_side=False):
+                 roi_retry=True, model_factory=None, *, strict_physical_side=False, enabled_sides=None):
         self.side = side if side else 'auto'
         self.strict_physical_side = strict_physical_side
+        self.enabled_sides = enabled_sides
         if model_factory is None:
             # Only the real MediaPipe path needs the dependency. Importing it
             # unconditionally made an injected factory (the documented test seam)
@@ -59,15 +60,21 @@ class HandPose:
                          'process_ms': ms})
         if not result.multi_hand_landmarks: return None
         labels = [h.classification[0].label for h in result.multi_handedness]
-        if self.strict_physical_side and self.side in ('Left','Right'):
-            expected = self.side if mirrored else {'Left':'Right','Right':'Left'}[self.side]
+        opposite = {'Left':'Right', 'Right':'Left'}
+        if self.strict_physical_side and self.side in opposite:
+            expected = self.side if mirrored else opposite[self.side]
             selected = expected if expected in labels else None
         else:
             selected = select_hand_label(labels, self.side)
-        if selected is None: return None
+        hits = []
         for idx, (landmarks, handedness) in enumerate(zip(result.multi_hand_landmarks, result.multi_handedness)):
             label = handedness.classification[0]
-            if label.label != selected: continue
+            physical = label.label if mirrored else opposite.get(label.label)
+            if self.enabled_sides is None:
+                if label.label != selected:
+                    continue
+            elif physical not in self.enabled_sides:
+                continue
             pts = [[p.x, p.y, p.z] for p in landmarks.landmark]
             if mirrored: pts = [[1 - x, y, z] for x, y, z in pts]
             if remap:
@@ -81,11 +88,14 @@ class HandPose:
             for name, ids in {'thumb':(1,2,3),'index':(5,6,7),'middle':(9,10,11),'ring':(13,14,15),'little':(17,18,19)}.items():
                 a, b, c = points[list(ids)]; u = a - b; v = c - b; den = np.linalg.norm(u) * np.linalg.norm(v)
                 angles[name] = None if den < 1e-8 else float(np.degrees(np.arccos(np.clip(u @ v / den, -1, 1))))
-            return {'hand': label.label, 'confidence': float(label.score),
+            hit = {'hand': label.label if self.enabled_sides is None else physical, 'confidence': float(label.score),
                     'confidence_kind': 'handedness_classification_not_joint_accuracy',
                     'landmarks': pts, 'world_landmarks': world, 'joint_angles_deg': angles,
                     'detection_pass': kind, 'gloved_fallback': kind != 'full'}
-        return None
+            if self.enabled_sides is None:
+                return hit
+            hits.append(hit)
+        return hits or None
 
     def _remember_box(self, pts):
         xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
@@ -105,6 +115,9 @@ class HandPose:
 
 
     def _finish(self, out, hit, mirrored, attempts):
+        if self.enabled_sides is not None:
+            out['hands'] = hit
+            hit = hit[0]
         out.update(detected=True, input_orientation='mirrored-selfie' if mirrored else 'original-rgb')
         out.update({k: hit[k] for k in ('hand', 'confidence', 'confidence_kind', 'landmarks',
                                         'world_landmarks', 'joint_angles_deg', 'detection_pass', 'gloved_fallback')})
@@ -150,10 +163,15 @@ class HandPose:
 
 
 def jpeg_preview(rgb, pose=None, width=960):
-    h,w=rgb.shape[:2];scale=min(1.,width/w);im=cv2.resize(rgb,(round(w*scale),round(h*scale)))
-    im=cv2.cvtColor(im,cv2.COLOR_RGB2BGR)
+    h, w = rgb.shape[:2]
+    im = cv2.resize(rgb, (width, round(h * width / w)), interpolation=cv2.INTER_AREA) if width < w else rgb
+    im = cv2.cvtColor(im, cv2.COLOR_RGB2BGR)
     if pose and pose.get('detected'):
-        pts=[(round(p[0]*im.shape[1]),round(p[1]*im.shape[0])) for p in pose['landmarks']]
-        for a,b in CONNECTIONS:cv2.line(im,pts[a],pts[b],(91,228,174),2,cv2.LINE_AA)
-        for p in pts:cv2.circle(im,p,4,(240,250,255),-1,cv2.LINE_AA)
+        for hand in pose.get('hands', [pose]):
+            pts = [(round(p[0] * im.shape[1]), round(p[1] * im.shape[0])) for p in hand['landmarks']]
+            color = (91,228,174) if hand['hand'] != 'Right' else (237,184,108)
+            for a, b in CONNECTIONS:
+                cv2.line(im, pts[a], pts[b], color, 2, cv2.LINE_AA)
+            for point in pts:
+                cv2.circle(im, point, 4, (240,250,255), -1, cv2.LINE_AA)
     return cv2.imencode('.jpg',im,[cv2.IMWRITE_JPEG_QUALITY,82])[1].tobytes()

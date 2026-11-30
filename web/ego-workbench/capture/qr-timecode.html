@@ -34,6 +34,53 @@ button[aria-pressed="true"]{border-color:#70ceb9;background:#224c44}
 #boardPanel{width:100%;min-width:0}
 #boardArt{height:calc(var(--stage-height) - var(--board-info));position:relative;overflow:hidden}
 #boardImage{display:block;width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
+main[data-mode="tap"] {
+  --tap-rail-height:clamp(78px,13svh,116px);
+  --tap-rail-width:clamp(96px,16vw,195px);
+}
+main[data-mode="tap"] .screens {
+  height:var(--stage-height);min-height:0;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr) var(--tap-rail-height);
+  grid-template-areas:"code" "controls";
+}
+main[data-mode="tap"] #clockPanel {
+  grid-area:code;width:min(100%,calc(var(--stage-height) - var(--tap-rail-height) - var(--clock-info) - 7px));
+}
+#tapPanel {
+  grid-area:controls;width:100%;min-width:0;align-self:stretch;
+  display:flex;justify-content:flex-end;align-items:flex-end;gap:8px;
+}
+main[data-tap-side="left"] #tapPanel{flex-direction:row-reverse}
+.tap-info{display:grid;gap:4px;min-width:0;text-align:left;margin:auto 4px 2px}
+#tapTarget {
+  flex:none;width:clamp(120px,32vw,230px);min-height:min(100%,116px);
+  background:#377f70;border:2px solid #91e6cd;border-radius:12px;
+  font-size:clamp(17px,3.6vw,32px);font-weight:750;color:#fff;touch-action:manipulation;user-select:none;-webkit-user-select:none;
+}
+#tapTarget[data-pressed="true"]{background:#f3fffa;border-color:#fff;color:#173b32}
+#tapStatus,#tapFeedback{margin:0;font-size:12px;line-height:1.25}
+#tapStatus{color:#c4ddd5}
+#tapFeedback{color:#a1efce;min-height:1.2em;font-weight:650}
+#tapFeedback[data-level="warning"]{color:#ffd393}
+#tapFeedback[data-level="pending"]{color:#dae7ee}
+#tapTarget[aria-disabled="true"]:not([data-pressed="true"]){background:#27483e;border-color:#628d80}
+#tapSwap{justify-self:start;font-size:12px}
+@media (orientation:landscape){
+  main[data-mode="tap"] .screens{
+    grid-template-columns:minmax(0,1fr) var(--tap-rail-width);
+    grid-template-rows:minmax(0,1fr);grid-template-areas:"code controls";
+  }
+  main[data-mode="tap"][data-tap-side="left"] .screens{
+    grid-template-columns:var(--tap-rail-width) minmax(0,1fr);grid-template-areas:"controls code";
+  }
+  main[data-mode="tap"] #clockPanel{width:min(100%,calc(var(--stage-height) - var(--clock-info) - 2px))}
+  main[data-mode="tap"] #tapPanel{
+    flex-direction:column;justify-content:flex-end;align-items:stretch;
+  }
+  #tapTarget{width:100%;min-height:clamp(82px,24svh,160px)}
+  .tap-info{margin:0}
+}
 #boardNote{box-sizing:border-box;min-height:var(--board-info);display:grid;place-content:center;margin:0}
 @media (orientation:portrait){
   main[data-mode="board"] #boardImage{
@@ -51,7 +98,7 @@ button[aria-pressed="true"]{border-color:#70ceb9;background:#224c44}
   main[data-mode="both"] .screens{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
 }
 </style>
-<script src="./qr-renderer.js" defer></script><script src="./qr-timecode.js?v=4" defer></script>
+<script src="./qr-renderer.js" defer></script><script src="./qr-timecode.js?v=10" defer></script>
 </head>
 <body><main id="phoneDisplay" data-mode="qr">
 <h1 class="sr-only">Ego · 采集时间码</h1>
@@ -59,6 +106,7 @@ button[aria-pressed="true"]{border-color:#70ceb9;background:#224c44}
 <button type="button" data-display-mode="qr" aria-pressed="true">二维码</button>
 <button type="button" data-display-mode="board" aria-pressed="false">标定板</button>
 <button type="button" data-display-mode="both" aria-pressed="false">同时显示</button>
+<button type="button" data-display-mode="tap" aria-pressed="false">点按校准</button>
 </div>
 <div class="screens">
 <section id="clockPanel" aria-label="二维码">
@@ -69,7 +117,15 @@ button[aria-pressed="true"]{border-color:#70ceb9;background:#224c44}
 </section>
 <section id="boardPanel" aria-label="标定板" hidden>
 <div id="boardArt"><img id="boardImage" alt="8×5 ChArUco 标定板"></div>
-<p id="boardNote">更换屏幕方向或显示模式后，请重新测量格长。</p>
+<p id="boardNote">更换屏幕方向或显示模式后，请重新测量格长。</p><p id="tapNote" class="tap-note">录制开始和结束时，用戴手套的手指在板上点 3 下（对时用）</p>
+</section>
+<section id="tapPanel" aria-label="点按校准" hidden>
+<div class="tap-info">
+<p id="tapStatus" role="status">在电脑上开始校准</p>
+<p id="tapFeedback" role="status"></p>
+<button type="button" id="tapSwap">换边</button>
+</div>
+<button type="button" id="tapTarget" aria-label="点按校准按钮" aria-disabled="true">点这里</button>
 </section>
 </div>
 </main></body></html>

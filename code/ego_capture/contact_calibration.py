@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import json
 from functools import lru_cache
+from pathlib import Path
 import math
 import re
 from time import time_ns
@@ -17,6 +18,15 @@ from visuotactile.storage import contact_calibration_windows, dump_json, recorde
 INDEX = 'derived/contact-calibration/frames.jsonl'
 REVIEW = 'contact-calibration-review.json'
 PARTS = ('before', 'after')
+# Post-hoc review (事后校准) for recordings made without task-boundary calibration: the operator picks two clear
+# contact moments in the recording; full-rate ego frames around each are decoded once (POSTHOC_DIR) and paired
+# with the touch press exactly as in the recorded calibration. Stored apart from REVIEW, marked source post_hoc.
+# offset_only_qr: the ego pair's offset from 1-2 QR codes, drift from the receipt fit (qr_sync.offset_only_qr).
+CAMERA_CLOCK_MODES = ('offset_and_drift', 'offset_only_qr')
+POSTHOC_REVIEW = 'contact-calibration-posthoc.json'
+POSTHOC_DIR = 'derived/contact-calibration-posthoc'
+POSTHOC_HALF_S = 1.0
+POSTHOC_CAMERAS = ('cam0', 'cam1')
 CAMERAS = ('cam0', 'cam1', 'exo1', 'exo2', 'exo3')
 
 
@@ -118,7 +128,7 @@ def camera_clock(folder, cam):
             continue
         display = report.get('display_id')
         for model in report.get('cameras', []):
-            if (model.get('name') == name and model.get('mode') == 'offset_and_drift'
+            if (model.get('name') == name and model.get('mode') in CAMERA_CLOCK_MODES
                     and display and model.get('display_id') == display
                     and all(type(model.get(k)) in (float, int) and math.isfinite(model[k])
                             for k in ('source_origin_s', 'host_mono_at_origin_s', 'scale'))):
@@ -157,7 +167,7 @@ def capture_camera_clock(folder):
             raise ValueError('无效的二维码对时记录')
         display = report.get('display_id')
         cameras = {item.get('name'): item for item in report.get('cameras', [])
-                   if item.get('mode') == 'offset_and_drift' and display and item.get('display_id') == display}
+                   if item.get('mode') in CAMERA_CLOCK_MODES and display and item.get('display_id') == display}
         if 'Ego CAM0' in cameras and (name == 'exo-session.json' or 'Ego CAM1' in cameras):
             return cameras['Ego CAM0'], path
     return None, None
@@ -174,16 +184,24 @@ def tactile_alignment(folder, metadata=None, *, camera_clock_path=None, camera=N
     """Fit offset between reviewed task-side anchors, never extrapolate into other takes."""
     metadata = metadata if metadata is not None else read_json(folder / 'metadata.json')
     if not metadata.get('contact_calibration'):
-        return {'status': 'not_requested'}
-    task = recorded_task_range(metadata)
-    if task is None:
-        return {'status': 'no_task'}
-    checks = review_notes(folder)
+        state = posthoc_state(folder)
+        if not state['parts']:
+            return {'status': 'not_requested'}
+        if camera is not None:
+            # Post-hoc pairs are on the host receipt clock; a QR camera model would need them re-confirmed.
+            return {'status': 'incompatible_clocks', 'source': 'post_hoc'}
+        task, checks, source = (0., float(metadata['duration_s'])), state['parts'], 'post_hoc'
+        windows = {part: tuple(window) for part, window in state['windows'].items()}
+    else:
+        task = recorded_task_range(metadata)
+        if task is None:
+            return {'status': 'no_task'}
+        checks, source = review_notes(folder), 'recording_calibration'
+        windows = contact_calibration_windows(metadata)
     missing = [part for part in PARTS if checks.get(part, {}).get('status') != 'pair_confirmed']
     if missing:
-        return {'status': 'awaiting_pairs', 'missing': missing}
+        return {'status': 'awaiting_pairs', 'missing': missing, 'source': source}
     anchors = []
-    windows = contact_calibration_windows(metadata)
     for part in PARTS:
         check = checks[part]
         cam = check['cam']
@@ -236,7 +254,7 @@ def tactile_alignment(folder, metadata=None, *, camera_clock_path=None, camera=N
     return {'status': 'applied', 'method': 'manual_bracketing_linear_v1', 'anchors': anchors,
             'scale': scale, 'rawOriginS': first['rawS'], 'visualOriginS': first['visualS'],
             'taskRangeS': list(task), 'cameraClock': camera_clock_path.name if camera_clock_path else 'host_receipt',
-            'physicallyVerified': False}
+            'physicallyVerified': False, 'source': source}
 
 
 def timing_for_recording(folder, metadata=None):
@@ -317,7 +335,7 @@ def view(folder, part, cam):
         raise ValueError('请选择校准时段和相机')
     metadata = read_json(folder / 'metadata.json')
     if not metadata.get('contact_calibration'):
-        return {'available': False, 'message': '这条录制没有启用任务前后校准'}
+        return posthoc_view(folder, part, cam, metadata)
     checks = review_notes(folder)
     timing, primary, _ = timing_for_recording(folder, metadata)
     cameras = camera_options(metadata)
@@ -352,8 +370,9 @@ def view(folder, part, cam):
 
 def save_check(folder, part, action, data):
     metadata = read_json(folder / 'metadata.json')
-    if not metadata.get('contact_calibration') or part not in PARTS:
-        raise ValueError('请选择启用了校准的录制与时段')
+    if part not in PARTS:
+        raise ValueError('请选择校准时段')
+    posthoc = not metadata.get('contact_calibration')
     if action == 'skip':
         result = {'status': 'skipped'}
     elif action == 'confirm':
@@ -377,8 +396,13 @@ def save_check(folder, part, action, data):
             result.update(status='pair_confirmed', touch=touch, delay_ms=sorted(round(v, 2) for v in delta))
     else:
         raise ValueError('请选择确认或跳过')
-    parts = review_notes(folder)
     result['saved_at_ns'] = time_ns()
+    if posthoc:
+        state = posthoc_state(folder)
+        state['parts'][part] = dict(result, source='post_hoc')
+        _write_posthoc(folder, state)
+        return state['parts'][part]
+    parts = review_notes(folder)
     parts[part] = result
     dump_json(folder / REVIEW, {'schema':'ego-contact-calibration-review-v1',
                                'session_id':folder.name,'parts':parts})
@@ -389,7 +413,91 @@ def frame_path(folder, cam, stamp):
     if cam not in CAMERAS or not re.fullmatch(r'[0-9]{1,20}', stamp):
         raise ValueError('无效的校准帧编号')
     path = (folder / INDEX).parent / cam / f'{stamp}.jpg'
+    if not path.is_file():
+        path = folder / POSTHOC_DIR / cam / f'{stamp}.jpg'
     if not path.is_file() or not path.resolve().is_relative_to(folder.resolve()):
         raise ValueError('找不到所选校准帧')
     return path
+
+
+# ----------------------------------------------------------------------------------------- post-hoc review (事后校准)
+def posthoc_state(folder):
+    """{'windows': {part: [start_s, end_s]}, 'parts': {part: check}} of the post-hoc review (empty when none)."""
+    path = Path(folder) / POSTHOC_REVIEW
+    if not path.is_file():
+        return {'windows': {}, 'parts': {}}
+    data = read_json(path)
+    if data.get('schema') != 'ego-contact-calibration-posthoc-v1' or data.get('session_id') != Path(folder).name:
+        raise ValueError('事后校准记录格式或录制编号不符')
+    return {'windows': dict(data.get('windows') or {}), 'parts': dict(data.get('parts') or {})}
+
+
+def _write_posthoc(folder, state):
+    dump_json(Path(folder) / POSTHOC_REVIEW, {'schema': 'ego-contact-calibration-posthoc-v1', 'session_id': Path(folder).name,
+                                             'source': 'post_hoc', 'windows': state['windows'], 'parts': state['parts']})
+
+
+def prepare_posthoc(folder, part, center_s):
+    """Decode the ego stereo frames within POSTHOC_HALF_S of center_s (960x540, every exposure) for one post-hoc
+    anchor and record its window; an earlier pair for that anchor is cleared."""
+    import cv2
+    from .hevc_frames import decode_pairs, packet_index, stereo_pairs
+    folder = Path(folder)
+    metadata = read_json(folder / 'metadata.json')
+    if metadata.get('contact_calibration'):
+        raise ValueError('这条录制有录制时的任务前后校准，请直接复核')
+    if part not in PARTS:
+        raise ValueError('请选择第一处或第二处接触')
+    duration = float(metadata['duration_s'])
+    if type(center_s) not in (int, float) or not math.isfinite(center_s) or not 0 <= center_s <= duration:
+        raise ValueError('接触时刻需要在录制时长之内')
+    index = packet_index(folder)
+    if index is None:
+        raise ValueError('录制缺少相机帧索引')
+    window = [max(0., float(center_s) - POSTHOC_HALF_S), min(duration, float(center_s) + POSTHOC_HALF_S)]
+    pairs, packets = stereo_pairs(index, keep=tuple(window))
+    receipt_right = {int(r['device_ns']): float(r['time_s']) for r in packets[1]}
+    root = folder / POSTHOC_DIR
+    rows = []
+    for pair, left, right in decode_pairs(folder, pairs, packets):
+        for cam, image, ns, receipt in (('cam0', left, pair['device_ns'], pair['t_s']),
+                                        ('cam1', right, pair['right_device_ns'],
+                                         receipt_right.get(int(pair['right_device_ns'] or 0)))):
+            if image is None or not ns or receipt is None:
+                continue
+            (root / cam).mkdir(parents=True, exist_ok=True)
+            ok, jpg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if ok:
+                jpg.tofile(root / cam / f'{int(ns)}.jpg')
+                rows.append(dict(cam=cam, part=part, device_ns=str(int(ns)), source_s=int(ns) / 1e9, receipt_s=float(receipt)))
+    if not rows:
+        raise ValueError('这个时刻附近没有可解码的双目画面')
+    frames = root / 'frames.jsonl'
+    kept = [r for r in (read_jsonl(frames) if frames.is_file() else []) if r['part'] != part]
+    frames.write_text(''.join(json.dumps(r) + '\n' for r in kept + rows), encoding='utf-8')
+    state = posthoc_state(folder)
+    state['windows'][part] = window
+    state['parts'].pop(part, None)
+    _write_posthoc(folder, state)
+    return dict(part=part, window=window, frames=len(rows))
+
+
+def posthoc_view(folder, part, cam, metadata):
+    """The review view of a post-hoc anchor (same shape as view(), plus posthoc=True)."""
+    folder = Path(folder)
+    state = posthoc_state(folder)
+    timing = tactile_alignment(folder, metadata)
+    base = {'posthoc': True, 'checks': state['parts'], 'cameras': list(POSTHOC_CAMERAS), 'tactile_alignment': timing,
+            'windows': state['windows']}
+    if part not in PARTS or cam not in POSTHOC_CAMERAS:
+        return dict(base, available=False, message='事后校准：请选择第一处／第二处接触和头戴相机')
+    window = state['windows'].get(part)
+    if not window:
+        return dict(base, available=False, message='事后校准：先输入这一处明显接触的大致时刻（秒），再逐帧确认')
+    index = folder / POSTHOC_DIR / 'frames.jsonl'
+    rows = [r for r in (read_jsonl(index) if index.is_file() else []) if r['cam'] == cam and r['part'] == part]
+    frames = [{'frame_id': r['device_ns'], 'time_s': r['receipt_s'], 'receipt_s': r['receipt_s']}
+              for r in sorted(rows, key=lambda r: int(r['device_ns']))]
+    return dict(base, available=True, frames=frames, touch=touch_series(folder, tuple(window)),
+                camera_clock='host_receipt', part=part, cam=cam)
 

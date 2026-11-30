@@ -387,7 +387,7 @@ def marker_plate_png(idx: int, *, pixels: int = 1024, quiet_modules: int = fiduc
 
 # ---------------------------------------------------------------- detection and the hand pose
 
-def detect_markers(image, camera, layout: dict) -> dict:
+def detect_markers(image, camera, layout: dict, *, observations=None) -> dict:
     """Detect every tag in one image and solve the pose of the **declared** ones.
 
     A detected id that the table does not declare is reported in ``undeclared_ids``: it is not
@@ -395,7 +395,7 @@ def detect_markers(image, camera, layout: dict) -> dict:
     pose entry at all.
     """
     declared = {row['idx']: row for row in validate_layout(layout)['markers']}
-    found = fiducial.detect_marker(image)
+    found = fiducial.detect_marker(image) if observations is None else observations
     seen = []
     undeclared = []
     for detection in found:

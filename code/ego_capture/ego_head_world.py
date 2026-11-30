@@ -84,10 +84,11 @@ def rectified_view(intrinsics):
     return maps, eye
 
 
-def observe_board(rgb, maps, eye, square_mm, region=None, preview_due=True):
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+def observe_board(rgb, maps, eye, square_mm, region=None, preview_due=True, *, native_lens=None):
+    gray = rgb if rgb.ndim == 2 else cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     h, w = maps[0].shape[:2]
     bounds = region.get('bounds') if region is not None else None
+    model = exo_calibration._board(square_mm)
     def detect(bounds):
         x, y, right, bottom = bounds or (0, 0, w, h)
         rectified = cv2.remap(gray, maps[0][y:bottom, x:right], maps[1][y:bottom, x:right], interpolation=cv2.INTER_LINEAR)
@@ -99,7 +100,7 @@ def observe_board(rgb, maps, eye, square_mm, region=None, preview_due=True):
         detector = cv2.aruco.DetectorParameters()
         detector.minMarkerPerimeterRate = .01
         corners, ids, _, _ = cv2.aruco.CharucoDetector(
-            exo_calibration._board(square_mm), parameters, detector).detectBoard(rectified)
+            model, parameters, detector).detectBoard(rectified)
         if corners is not None: corners += np.float32([x, y])
         return corners, ids
     corners, ids = detect(bounds)
@@ -112,21 +113,54 @@ def observe_board(rgb, maps, eye, square_mm, region=None, preview_due=True):
             pad=max(80.,float(np.max(high-low))*.5)
             region['bounds']=(max(0,int(low[0]-pad)),max(0,int(low[1]-pad)),
                               min(w,int(high[0]+pad+1)),min(h,int(high[1]+pad+1)))
+    original_corners = None
+    if native_lens is not None and (ids is None or len(ids) < 8):
+        # A pinhole preview crops parts of the fisheye field of view. Try the native
+        # exposure and map measured corners to the same calibrated rays for the stereo fit.
+        parameters = cv2.aruco.CharucoParameters()
+        parameters.tryRefineMarkers = True
+        detector = cv2.aruco.DetectorParameters()
+        detector.minMarkerPerimeterRate = .01
+        native_corners, native_ids, _, _ = cv2.aruco.CharucoDetector(model, parameters, detector).detectBoard(gray)
+        if native_ids is not None and (ids is None or len(native_ids) > len(ids)):
+            pixels = cv2.fisheye.undistortPoints(native_corners, np.asarray(native_lens['K']),
+                                                 np.asarray(native_lens['D']), P=np.asarray(eye['K']))
+            finite = np.isfinite(pixels.reshape(-1, 2)).all(axis=1) & (np.abs(pixels.reshape(-1, 2)) < 1e5).all(axis=1)
+            if finite.sum() > (len(ids) if ids is not None else 0):
+                corners, ids, original_corners = pixels[finite], native_ids[finite], native_corners[finite]
     board = {} if ids is None else {int(i): p.tolist() for i, p in zip(ids.ravel(), corners.reshape(-1, 2))}
     if not preview_due: return dict(board=board, tags={}), None
-    rectified = cv2.remap(gray, *maps, interpolation=cv2.INTER_LINEAR)
-    preview = cv2.cvtColor(rectified, cv2.COLOR_GRAY2BGR)
+    image = gray if original_corners is not None else cv2.remap(gray, *maps, interpolation=cv2.INTER_LINEAR)
+    preview = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
     if ids is not None:
-        cv2.aruco.drawDetectedCornersCharuco(preview, corners, ids)
+        cv2.aruco.drawDetectedCornersCharuco(preview, corners if original_corners is None else original_corners, ids)
     preview = cv2.resize(preview, (640, round(preview.shape[0]*640/preview.shape[1])))
     ok, encoded = cv2.imencode('.jpg', preview, [cv2.IMWRITE_JPEG_QUALITY, 75])
     return dict(board=board, tags={}), encoded.tobytes() if ok else None
 
 
-def estimate(observations, profile, square_mm, max_px=3., solve=stereo.stereo_pose):
+def estimate(observations, profile, square_mm, max_px=3., solve=stereo.stereo_pose, *, reject_outliers=False):
     from .world_space import inverse, BOARD_FROM_WORLD
     obj, a, b = stereo.board_points(observations, square_mm)
-    camera_from_board, quality = solve(obj, a, b, profile, max_px, adaptive_metric=True)
+    total = len(obj)
+    try:
+        camera_from_board, quality = solve(obj, a, b, profile, max_px, adaptive_metric=True)
+    except ValueError:
+        if not reject_outliers or total <= 8:
+            raise
+        keep = np.ones(total, dtype=bool)
+        for eye, points in zip(('eye_a', 'eye_b'), (a, b)):
+            K = np.asarray(profile[eye]['K'])
+            matched, _, _, inliers = cv2.solvePnPRansac(
+                obj, points, K, None, iterationsCount=80, reprojectionError=max_px, flags=cv2.SOLVEPNP_EPNP)
+            if not matched or inliers is None:
+                raise
+            keep &= np.isin(np.arange(total), inliers.ravel())
+        if keep.sum() < max(8, .6 * total) or keep.all() or np.any(np.ptp(obj[keep, :2], axis=0) < 1.9 * square_mm / 1000):
+            raise
+        obj, a, b = obj[keep], a[keep], b[keep]
+        camera_from_board, quality = solve(obj, a, b, profile, max_px, adaptive_metric=True)
+        quality = dict(quality, rejected_board_corners=total - len(obj))
     world_from_cam0 = inverse(camera_from_board @ BOARD_FROM_WORLD)
     if world_from_cam0[2, 3] <= 0:
         raise ValueError('EGO 位姿位于桌面板背面，请检查板方向和相机外参')
@@ -374,7 +408,10 @@ class LiveEgoHead:
                             f.write(json.dumps(dict(result, schema='ego-head-world-pose-v1'), allow_nan=False)+'\n')
                         target = folder/'ego-world-calibration.json'
                         if not target.exists():
-                            target.write_text(json.dumps(dict(device_profile=raw_profile, table_square_mm=config['table_square_mm'],
+                            fixed = dict(anchorId=anchor['locked_host_ns'], role=config['camera'],
+                                         T_W_EXO=anchor['T_world_from_camera'], sourceId=anchor['source_id'],
+                                         calibrationSha256=anchor.get('stereoProfileSha256'), intrinsics=anchor.get('calibratedEyes'))
+                            target.write_text(json.dumps(dict(device_profile=raw_profile, fixedExo=fixed, table_square_mm=config['table_square_mm'],
                                                               frame='table_world'), indent=2))
                     except (OSError, ValueError) as exc:
                         result['recording_error'] = str(exc)

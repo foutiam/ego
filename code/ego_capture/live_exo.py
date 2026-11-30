@@ -5,6 +5,7 @@ import csv
 from fractions import Fraction
 import re
 import sys
+from collections import deque
 import threading
 import time
 
@@ -119,6 +120,7 @@ class ExoFeed:
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.preview = None
+        self.preview_times = deque(maxlen=32)
         self.arrival_ns = 0
         self.latest_frame = None
         self.capture_generation = 0
@@ -135,6 +137,7 @@ class ExoFeed:
                 with open_video_source(self.source) as camera:
                     with self.lock:
                         self.capture_generation += 1
+                        self.preview_times.clear()
                     stream = camera.streams.video[0]
                     rate = stream.average_rate or stream.base_rate or Fraction(30)
                     for frame in decoded_frames(camera, self.stop):
@@ -162,6 +165,7 @@ class ExoFeed:
                             preview = jpeg_preview(rgb, width=640)
                             with self.lock:
                                 self.preview = (mono, preview)
+                                self.preview_times.append(mono)
                     raise OSError('相机视频流已结束')
             except Exception as error:
                 with self.lock:
@@ -225,8 +229,11 @@ class LiveExo:
             with feed.lock:
                 image = feed.preview
                 ready = image is not None and now - image[0] < 3_000_000_000
+                recent = [stamp for stamp in feed.preview_times if now - stamp < 2_000_000_000]
+                hz = (len(recent) - 1) * 1e9 / (recent[-1] - recent[0]) if len(recent) > 1 else None
                 result[role] = dict(id=feed.source['id'], ready=ready, shape=feed.shape,
                                     preview_id=image[0] if ready else None,
+                                    preview_hz=round(hz, 1) if hz is not None else None,
                                     error=feed.writer.error if feed.writer and feed.writer.error else feed.error)
         return result
 

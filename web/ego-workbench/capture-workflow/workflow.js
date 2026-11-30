@@ -9,6 +9,12 @@ const previous = element('prev');
 const next = element('next');
 const tactile = window.EgoInputTimeline.create(element('tactile'), seek);
 const events = window.EgoInputEvents.create(element('events'), seek, pause, tactile.setEvents);
+const recording = window.EgoInputRecording.create(element('recordingDetails'), element('exoViews'), data => {
+  for (const eye of [0, 1]) {
+    const side = data?.stereo?.eyeAssignment?.[eye];
+    element('eyeLabel' + eye).textContent = 'CAM' + eye + (side ? ' · ' + ({left:'左目', right:'右目'}[side] || '') : '');
+  }
+});
 let input = null;
 let frameIndex = -1;
 let revision = 0;
@@ -19,6 +25,12 @@ async function read(path) {
   const value = await response.json();
   if (!response.ok) throw Error(value.error || response.statusText);
   return value;
+}
+
+function publishPlayback() {
+  const frame = input?.frames[frameIndex];
+  if (frame) recording.setPlayback({clip:input.ref.clip, cameraDeviceNs:frame.cameraDeviceNs,
+    time:frame.time_s, playing:animation !== null, rate:1});
 }
 
 function show(index) {
@@ -37,6 +49,7 @@ function show(index) {
   next.disabled = selected === total - 1;
   tactile.setTime(input.ref.clip, frame.time_s);
   events.setTime(input.ref.clip, frame.time_s);
+  publishPlayback();
 }
 
 function frameAt(time) {
@@ -55,6 +68,7 @@ function pause() {
   if (animation !== null) cancelAnimationFrame(animation);
   animation = null;
   play.textContent = '播放';
+  publishPlayback();
 }
 
 function seek(time) {
@@ -84,6 +98,7 @@ function toggle() {
   };
   play.textContent = '暂停';
   animation = requestAnimationFrame(tick);
+  publishPlayback();
 }
 
 function clear() {
@@ -93,6 +108,7 @@ function clear() {
   element('preview').hidden = true;
   tactile.setClip(null);
   events.setClip(null);
+  recording.setClip(null);
 }
 
 async function openClip() {
@@ -113,6 +129,7 @@ async function openClip() {
     const clip = {ref:input.ref, start:input.startS, end:input.endS};
     tactile.setClip(clip);
     events.setClip(clip);
+    recording.setClip(clip);
     show(0);
   } catch (error) {
     if (version === revision) {
@@ -131,7 +148,8 @@ async function refresh() {
   try {
     const {clips} = await read('/workflow/api/catalog');
     if (version !== revision) return;
-    picker.replaceChildren(...clips.map(clip => new Option(clip.segmentId + ' · ' + clip.recordingId, clip.clip)));
+    picker.replaceChildren(...clips.map(clip => new Option(
+      [clip.segmentId, clip.label, clip.recordingId].filter(Boolean).join(' · '), clip.clip)));
     picker.disabled = !clips.length;
     if (clips.length) {
       if (clips.some(clip => clip.clip === selected)) picker.value = selected;

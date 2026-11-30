@@ -72,7 +72,8 @@ class StationDevices(Devices):
     def next_recording_name(self):
         return f'录制 {self.sequence + 1:03d}'
 
-    def start_quick_recording(self, name='', *, enforce_recording_limits=True, contact_calibration=False):
+    def start_quick_recording(self, name='', *, enforce_recording_limits=True, contact_calibration=False,
+                              recording_world=None):
         if type(contact_calibration) is not bool:
             raise ValueError('校准设置格式无效')
         if not isinstance(name, str) or len(name) > 80 or any(ord(c) < 32 for c in name):
@@ -80,7 +81,7 @@ class StationDevices(Devices):
         with self.lock:
             if self.session:
                 raise ValueError('已有录制正在进行')
-            blocker = self.recording_blocker()
+            blocker = self.recording_blocker(exo_optional=recording_world is not None)
             if blocker:
                 raise ValueError(blocker)
             if contact_calibration and 'glove' not in self.recording_glove_streams():
@@ -92,6 +93,8 @@ class StationDevices(Devices):
             metadata = dict(name=name.strip() or f'录制 {number:03d}',
                             capture_number=number, object_id='unassigned', scene_id='scene_001',
                             material='unknown', split='unassigned', capture_mode='quick')
+            if recording_world is not None:
+                metadata['recording_world'] = recording_world
             if contact_calibration:
                 metadata['contact_calibration'] = dict(task_start_s=None, task_end_s=None)
             return self.start_recording(metadata, enforce_recording_limits=enforce_recording_limits)
@@ -120,10 +123,13 @@ class StationDevices(Devices):
             s.event('contact_calibration_task_' + action, boundary_s=timestamp)
             return {'phase': self.contact_phase(s)}
 
-    def recording_blocker(self):
+    def recording_start_blocker(self, metadata):
+        return self.recording_blocker(exo_optional=metadata.get('recording_world') is not None)
+
+    def recording_blocker(self, *, exo_optional=False):
         with self.lock:
             reason = super().recording_blocker()
-            if reason:
+            if reason or exo_optional:
                 return reason
             for role, feed in self.exo.state().items():
                 if not feed['ready']:
@@ -132,7 +138,7 @@ class StationDevices(Devices):
     def check_recording_limits(self):
         with self.lock:
             super().check_recording_limits()
-            if not self.session:
+            if not self.session or self.session.metadata.get('recording_world') is not None:
                 return
             stopped = [role.upper() for role, feed in self.exo.state().items() if not feed['ready'] or feed['error']]
             if stopped:
@@ -179,13 +185,22 @@ class StationDevices(Devices):
         with self.lock:                       # RLock: super() re-acquires it
             if self.session:
                 raise ValueError('已有录制正在进行')
-            metadata = dict(metadata, auto_qr_sync=True, capture_intake_required=True, capture_sources={
+            metadata = dict(metadata, auto_qr_sync=True, automatic_recording_world=True, capture_intake_required=True, capture_sources={
                 'stereo': dict(port=self.state['camera'].get('port'), camera_serial=self.identity.get('serial'),
                                streams={'cam0': '/0', 'cam1': '/1'}),
                 'glove': dict(port=self.state['glove'].get('port')),
                 'glove_right': dict(port=self.state['glove_right'].get('port')),
                 'exo': {role: dict(feed.source) for role, feed in self.exo.feeds.items()},
             })
+            from .marker_layout import layout_path, load_layout
+            from . import wrist_profiles
+            if 'wristMarkerLayouts' not in metadata:
+                current = wrist_profiles.current(self.root)
+                if current:
+                    metadata['wristMarkerLayouts'] = wrist_profiles.layouts(current)
+                elif layout_path(self.root).is_file():
+                    layout = load_layout(self.root)
+                    metadata['wristMarkerLayouts'] = {'left': {'frame': layout['frame'], 'markers': layout['markers']}}
             from .guided_capture import PROFILES, object_profile
             if metadata.get('object_id') in PROFILES:
                 profile = object_profile(metadata['object_id'])
@@ -214,10 +229,13 @@ class StationDevices(Devices):
             if not self.session:
                 return None
             s = self.session
+            stop_s = (time.monotonic_ns() - s.start_mono_ns) / 1e9
             if self.contact_phase(s) == 'task':
-                s.metadata['contact_calibration']['task_end_s'] = (time.monotonic_ns() - s.start_mono_ns) / 1e9
+                s.metadata['contact_calibration']['task_end_s'] = stop_s
             from .guided_capture import close_manifest
-            close_manifest(s, reason)
+            from .record_controls import finish_pause
+            finish_pause(s, stop_s)
+            close_manifest(s, reason, stop_s)
             self.exo.finish(s)
             self.session = None
             start_mono = self.count_basis.get('camera', {}).get('mono_ns',
@@ -238,12 +256,16 @@ class StationDevices(Devices):
 
     # -- live snapshot ------------------------------------------------------
     def snapshot(self):
-        out = super().snapshot()
-        if self.session:
-            out['recording']['per_device'] = {
-                kind: self._session_counts(kind, self.session.start_mono_ns)
-                for kind in ('camera', *self.session.glove_streams)}
-            out['recording']['counting_note'] = COUNTING_NOTE
-            out['recording']['limits_enabled'] = self.session.enforce_recording_limits
-            out['recording']['contact_phase'] = self.contact_phase()
-        return out
+        with self.lock:
+            out = super().snapshot()
+            session = self.session
+            if session:
+                out['recording']['per_device'] = {
+                    kind: self._session_counts(kind, session.start_mono_ns)
+                    for kind in ('camera', *session.glove_streams)}
+                out['recording']['counting_note'] = COUNTING_NOTE
+                out['recording']['limits_enabled'] = session.enforce_recording_limits
+                out['recording']['contact_phase'] = self.contact_phase(session)
+                from .record_controls import status
+                out['recording'].update(status(session, out['recording']['seconds']))
+            return out

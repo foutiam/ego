@@ -115,3 +115,40 @@ def test_cropped_board_keeps_full_image_coordinates_and_reacquires():
     assert len(jumped['board'])==28
     empty,_=head.observe_board(np.full((h,w,3),255,np.uint8),maps,eye,34,region,False)
     assert not empty['board'] and region['bounds'] is None
+
+def test_native_fisheye_board_recovers_corners_outside_rectified_preview():
+    raw = head.device_profile(*reported(), {})['eye_a']
+    K, D = np.asarray(raw['K']), np.asarray(raw['D'])
+    virtual_K = K.copy()
+    virtual_K[0, 2] += 2000
+    eye = dict(K=virtual_K.tolist())
+    size = tuple(raw['image_size'])
+    maps = cv2.fisheye.initUndistortRectifyMap(K, D, np.eye(3), virtual_K, size, cv2.CV_16SC2)
+    pattern = world.exo_calibration._board(34).generateImage((480, 300))
+    gray = np.full(size[::-1], 255, np.uint8)
+    gray[390:690, 720:1200] = pattern
+    rgb = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
+    cropped, _ = head.observe_board(rgb, maps, eye, 34, preview_due=False)
+    assert not cropped['board']
+    native, preview = head.observe_board(rgb, maps, eye, 34, native_lens=raw)
+    assert len(native['board']) == 28 and preview
+    pixels = np.array(list(native['board'].values()))
+    assert np.isfinite(pixels).all()
+    assert pixels[:, 0].min() > size[0]
+
+def test_table_fit_filters_bad_stereo_corners_without_relaxing_threshold():
+    raw = head.device_profile(*reported(), {})
+    eyes = [head.rectified_view(raw[key])[1] for key in ('eye_a', 'eye_b')]
+    profile = dict(raw, eye_a=eyes[0], eye_b=eyes[1])
+    obj = world.exo_calibration._board(34).getChessboardCorners()
+    R = cv2.Rodrigues(np.array([.35, -.2, .12]))[0]
+    xyz = obj @ R.T + [-.1, -.07, .8]
+    T = np.asarray(profile['T_b_from_a'])
+    good = [stereo.project(xyz, eyes[0]), stereo.project(xyz @ T[:3,:3].T + T[:3,3], eyes[1])]
+    good[1][[0,3,20]] += [35., -65.]
+    observations = [dict(board={i: uv.tolist() for i, uv in enumerate(eye)}) for eye in good]
+    with pytest.raises(ValueError, match='重投影'):
+        head.estimate(observations, profile, 34)
+    result = head.estimate(observations, profile, 34, reject_outliers=True)
+    assert result['quality']['rejected_board_corners'] == 3
+    assert result['quality']['reprojection_rms_px'] < 1e-4

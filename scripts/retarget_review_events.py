@@ -15,7 +15,10 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'code'))
-from ego_capture.contact_calibration import REVIEW, map_touch_time, move_between_camera_axes, review_camera_axes, timing_for_recording
+from ego_capture.contact_calibration import POSTHOC_REVIEW, REVIEW, map_touch_time, move_between_camera_axes, review_camera_axes
+# 2026-12-01: the one per-recording glove <-> video time model (capture-time review / accepted post-hoc / station)
+from ego_capture.time_model import CHOICE_FILE as TIME_MODEL_CHOICE, timing_for_recording
+from visuotactile.storage import is_paused, paused_ranges
 from transparent_capture.contact_events import DECLARED_PARAMETERS
 from transparent_capture.glove_stream import pressure_series
 
@@ -41,8 +44,8 @@ def write(path, value):
 def fingerprint(directory):
     names = ['metadata.json', 'glove.bin', 'glove-reads.csv', 'calibration.json',
              'derived/paired_frames.jsonl']
-    if (directory / REVIEW).is_file():
-        names += [REVIEW, 'derived/exo-session.json', 'derived/qr-sync.json', 'derived/qr-auto-sync.json']
+    if any((directory / name).is_file() for name in (REVIEW, POSTHOC_REVIEW, TIME_MODEL_CHOICE)):
+        names += [REVIEW, POSTHOC_REVIEW, TIME_MODEL_CHOICE, 'derived/exo-session.json', 'derived/qr-sync.json', 'derived/qr-auto-sync.json']
     facts = {name: [p.stat().st_size, p.stat().st_mtime_ns] if (p := directory / name).exists()
              else None for name in names}
     facts['algorithm_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
@@ -104,18 +107,30 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
         raise ValueError('No accepted tactile samples; contact remains unknown')
     grids = series.grids.astype(np.int16)
     window = DECLARED_PARAMETERS['baseline_window_frames']
+    pauses = paused_ranges(meta) if meta.get('excludedRanges') or meta.get('pauseStartedAtS') is not None else []
+    if pauses:
+        origin = meta['start_mono_ns']
+        active = [i for i, stamp in enumerate(series.host_mono_ns)
+                  if stamp is not None and not is_paused((stamp-origin) / 1e9, pauses)]
+        seed = active[:window]
+    else:
+        seed = list(range(min(window, len(grids))))
     calibration = read(directory / 'calibration.json', {})
     baseline_record = calibration.get('touch_pressure_baseline') or {}
     baseline = np.asarray(baseline_record.get('grid', []), dtype=float)
     saved_baseline = bool(baseline.shape == grids.shape[1:] and np.isfinite(baseline).all())
     if not saved_baseline:
-        baseline = grids[:min(window, len(grids))].min(axis=0)
+        if not seed:
+            raise ValueError('暂停区间之外没有触觉样本')
+        baseline = grids[seed].min(axis=0)
     delta = np.maximum(grids - baseline, 0)
     origin = meta.get('start_mono_ns')
     times = [round((stamp-origin)/1e9, 6) if stamp is not None and origin is not None else None
              for stamp in series.host_mono_ns]
+    if pauses:
+        times = [stamp if stamp is not None and not is_paused(stamp, pauses) else None for stamp in times]
     raw_times = times
-    timing, camera, _ = timing_for_recording(directory, meta) if meta.get('contact_calibration') else ({}, None, None)
+    timing, camera, _ = timing_for_recording(directory, meta)     # also post-hoc reviews (no capture-time task)
     applied = timing.get('status') == 'applied'
     host_axis, camera_axis = review_camera_axes(directory, meta, camera if applied else None)
     if applied:
@@ -126,7 +141,8 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
         times = [float(stamp) if stamp is not None and left <= stamp < right else None for stamp in times]
     def review_time(stamp):
         return None if stamp is None else float(move_between_camera_axes(stamp, camera_axis, host_axis))
-    valid = [stamp is not None and (saved_baseline or i >= window) for i, stamp in enumerate(times)]
+    seed_end = seed[-1] + 1 if seed else 0
+    valid = [stamp is not None and (saved_baseline or i >= seed_end) for i, stamp in enumerate(times)]
     left = set(series.hand_side) == {1}
     regions = [r for r in read(LAYOUT)['regions'] if r.get('role') == 'touch'
                and r.get('state') == 'available' and left]

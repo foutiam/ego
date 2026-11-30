@@ -6,7 +6,9 @@ recordings/
 demo-station/
 outputs/
 runtime/
-
-# Local test and desktop metadata
 .pytest_cache/
 .DS_Store
+*.mcap
+*.mp4
+*.mov
+*.zip

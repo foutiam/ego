@@ -13,6 +13,7 @@ from visuotactile.protocol import GloveDecoder, decode_emf, decode_pressure, glo
 
 MAX_DELTA_NS = 75_000_000
 SKELETON_STAMP = re.compile(rb'"host_mono_ns"\s*:\s*(\d+)')
+BRIDGE_STAMP = re.compile(rb'"bridge_timestamp_sec"\s*:\s*([-+0-9.eE]+)')
 SKELETON_INDEX_LOCK = Lock()
 GLOVE_INDEX_LOCK = Lock()
 
@@ -69,16 +70,23 @@ def pressure_at(folder, origin, time_s):
 
 
 @lru_cache(maxsize=2)
-def _read_skeleton_index(path, size, mtime_ns):
-    """Index timestamps and byte offsets, decoding only the selected pose."""
+def _read_skeleton_index(path, size, mtime_ns, clock_sha=None):
+    """Index timestamps (glove_clock.hand_shape_mono_ns: glove receipt clock when the recording has a hand-shape
+    clock, else host_mono_ns) and byte offsets, decoding only the selected pose."""
+    from .glove_clock import hand_shape_mono_ns, session_hand_shape_clock
+    clock = session_hand_shape_clock(path.parent) if clock_sha else None
     records = []
     offset = 0
     with path.open('rb') as stream:
         for line in stream:
             field_start = line.rfind(b'"host_mono_ns"')
             stamp = SKELETON_STAMP.match(line, field_start) if field_start >= 0 else None
-            if stamp:
-                records.append((int(stamp[1]), offset))
+            bridge_start = line.rfind(b'"bridge_timestamp_sec"')
+            bridge = BRIDGE_STAMP.match(line, bridge_start) if bridge_start >= 0 else None
+            ns = hand_shape_mono_ns(dict(host_mono_ns=int(stamp[1]) if stamp else None,
+                                         bridge_timestamp_sec=float(bridge[1]) if bridge else None), clock)
+            if ns is not None:
+                records.append((ns, offset))
             offset += len(line)
     index = np.asarray(records, dtype=np.int64).reshape(-1, 2)
     if len(index) and np.any(np.diff(index[:, 0]) < 0):
@@ -92,8 +100,10 @@ def _skeleton_at(folder, origin, target):
         stat = path.stat()
     except FileNotFoundError:
         return None, '录制未保存手套骨架。'
+    from .glove_clock import session_hand_shape_clock
+    clock = session_hand_shape_clock(folder)
     with SKELETON_INDEX_LOCK:
-        index = _read_skeleton_index(path, stat.st_size, stat.st_mtime_ns)
+        index = _read_skeleton_index(path, stat.st_size, stat.st_mtime_ns, (clock or {}).get('sha256'))
     if not len(index):
         return None, '录制未保存带时间的手套骨架。'
     right = int(index[:, 0].searchsorted(target))
@@ -122,6 +132,180 @@ def _skeleton_at(folder, origin, target):
 @lru_cache(maxsize=4)
 def _recorded_calibration(path, size, mtime_ns):
     return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
+def _curve_sources(folder, origin, hand, cells_path, raw_path, signals_path):
+    if cells_path:
+        with np.load(cells_path, allow_pickle=False) as data:
+            return data['time_s'], data['cells'], data['valid']
+    if raw_path:
+        from transparent_capture.glove_stream import pressure_series
+        series = pressure_series(folder, raw_path.name)
+        stamps = np.asarray([(stamp - origin) / 1e9 if stamp is not None else np.nan
+                             for stamp in series.host_mono_ns])
+        if len(stamps):
+            return stamps, series.grids, np.isfinite(stamps)
+    if signals_path and hand == 'left':
+        with np.load(signals_path, allow_pickle=False) as data:
+            times = data['time_s']
+            return times, data['raw_values'], np.isfinite(times)
+    return None
+
+
+def _touch_sources(folder, hand):
+    paths = ([folder / 'derived/glove_cells.npz', folder / 'glove.bin', folder / 'glove-reads.csv',
+              folder / 'derived/glove_signals.npz', folder / 'calibration.json',
+              folder / 'derived/touch-baseline-inferred.json'] if hand == 'left'
+             else [None, folder / 'glove_right.bin', folder / 'glove_right-reads.csv', None, None, None])
+    sources = []
+    for path in paths:
+        if path and path.is_file():
+            stat = path.stat()
+            sources.append((path, stat.st_size, stat.st_mtime_ns))
+        else:
+            sources.append(None)
+    return tuple(sources)
+
+
+@lru_cache(maxsize=2)
+def _touch_samples(folder, origin, hand, sources):
+    cells_path, raw_path, receipt_path, signals_path = (entry[0] if entry else None for entry in sources[:4])
+    result = _curve_sources(folder, origin, hand, cells_path, raw_path if receipt_path else None, signals_path)
+    if result is None:
+        return None
+    times, cells, valid = result
+    valid = valid & np.isfinite(times)
+    if not valid.any():
+        return None
+    if not valid.all():
+        times, cells = times[valid], cells[valid]
+    if (np.diff(times) < 0).any():
+        order = times.argsort(kind='stable')
+        times, cells = times[order], cells[order]
+    return times, cells
+
+
+@lru_cache(maxsize=6)
+def _summed_touch_samples(folder, origin, hand, sources):
+    result = _touch_samples(folder, origin, hand, sources)
+    if result is None:
+        return None
+    times, cells = result
+    saved_path, inferred_path = (entry[0] if entry else None for entry in sources[4:])
+
+    baseline = None
+    for path in (saved_path, inferred_path):
+        if not path:
+            continue
+        stat = path.stat()
+        record = _recorded_calibration(path, stat.st_size, stat.st_mtime_ns)
+        values = ((record.get('touch_pressure_baseline') or {}).get('grid')
+                  if cells.ndim == 3 else record.get('touch_baseline'))
+        if values is not None:
+            grid = np.asarray(values, dtype=np.float32)
+            if grid.shape == cells.shape[1:] and np.isfinite(grid).all():
+                baseline = grid
+                break
+    if baseline is None:
+        baseline = np.percentile(cells, 10, axis=0).astype(np.float32)
+    summed = np.empty(len(times), dtype=np.float64)
+    for begin in range(0, len(times), 4096):
+        block = cells[begin:begin + 4096]
+        delta = np.maximum(block - baseline, 0).reshape(len(block), -1)
+        summed[begin:begin+len(block)] = delta.sum(axis=1)
+
+    stamps, indices = np.unique(times, return_index=True)
+    peaks = np.maximum.reduceat(summed, indices)
+    level = float(np.percentile(peaks, 98)) or float(peaks.max()) or 1
+    scaled = (100 * peaks / level).clip(0, 100)
+    return stamps, scaled, int(np.prod(cells.shape[1:]))
+
+
+def _curve_preview(stamps, scaled):
+    if not len(stamps):
+        return []
+    # Preserve brief extrema and actual breaks while limiting the preview payload.
+    cuts = np.flatnonzero(np.diff(stamps) > .25) + 1
+    stride = max(1, (len(stamps) + 749) // 750)
+    samples = []
+    for lo, hi in zip(np.r_[0, cuts], np.r_[cuts, len(stamps)]):
+        if samples:
+            samples.append((float(stamps[lo - 1] + stamps[lo]) / 2, None))
+        indices = {int(lo), int(hi - 1)}
+        for base in range(lo, hi, stride):
+            block = scaled[base:min(base + stride, hi)]
+            indices.update((base + int(block.argmin()), base + int(block.argmax())))
+        samples.extend((float(stamps[i]), round(float(scaled[i]), 1)) for i in sorted(indices))
+    return samples
+
+
+def _review_touch_curve(folder, metadata, timing, camera_axes, hand, *, bounds=None, include_raw=False):
+    result = _summed_touch_samples(folder, metadata['start_mono_ns'], hand, _touch_sources(folder, hand))
+    if result is None:
+        return None
+    stamps, scaled, channels = result
+    aligned = hand == 'left' and timing.get('status') == 'applied'
+
+    def clipped(times, values, limits):
+        lo, hi = times.searchsorted(limits)
+        return times[lo:hi], values[lo:hi]
+
+    raw = _curve_preview(*clipped(stamps, scaled, bounds)) if aligned and include_raw else []
+    if aligned:
+        stamps, scaled = clipped(stamps, scaled, timing['taskRangeS'])
+        stamps = map_touch_time(stamps, timing)
+        if camera_axes is not None:
+            stamps = move_between_camera_axes(stamps, *camera_axes[::-1])
+        if (np.diff(stamps) < 0).any():
+            order = stamps.argsort(kind='stable')
+            stamps, scaled = stamps[order], scaled[order]
+        if bounds is None:
+            stamps, scaled = clipped(stamps, scaled, timing['taskRangeS'])
+    if bounds is not None:
+        stamps, scaled = clipped(stamps, scaled, bounds)
+    samples = _curve_preview(stamps, scaled)
+    if not (samples or raw):
+        return None
+    curve = dict(hand=hand, aligned=aligned, channels=channels, samples=samples)
+    if aligned and include_raw:
+        curve['rawSamples'] = raw
+    return curve
+
+
+def review_touch_curves(folder, metadata, timing, camera_axes=None, *, bounds=None, include_raw=False):
+    curves = []
+    for hand in ('left', 'right'):
+        try:
+            curve = _review_touch_curve(folder, metadata, timing, camera_axes, hand,
+                                        bounds=bounds, include_raw=include_raw)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if curve is not None:
+            curves.append(curve)
+    return curves
+
+
+def recorded_touch_matrix(folder, origin, hand):
+    """Raw pressure samples and their display channel labels for one recorded glove."""
+    sources = _touch_sources(folder, hand)
+    result = _touch_samples(folder, origin, hand, sources)
+    if result is None:
+        return None
+    times, cells = result
+    if cells.ndim == 3:
+        rows, cols = cells.shape[1:]
+        channels = [{'label': f'{row + 1} 行 {col + 1} 列'} for row in range(rows) for col in range(cols)]
+        counts = cells.reshape(len(times), -1)
+    else:
+        with np.load(sources[3][0], allow_pickle=False) as signals:
+            offsets = signals['byte_offsets']
+            labels = signals.get('channel_labels', ())
+        channels = [{'offset': int(offset), 'label': str(labels[i]) if i < len(labels) else ''}
+                    for i, offset in enumerate(offsets)]
+        counts = cells
+    if counts.dtype != np.uint8 or counts.shape[1] != len(channels):
+        raise ValueError('原始触觉数据的样本和通道不一致')
+    return times, counts, channels
 
 
 def _finger_scores(frame, calibration):

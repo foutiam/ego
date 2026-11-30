@@ -8,9 +8,10 @@ import json
 import math
 from pathlib import Path
 import re
-from threading import Lock
+from threading import RLock
 
-_registry_lock = Lock()
+_registry_lock = RLock()
+_ITEMS_CACHE = {}          # Segments.items() per (viewer, project, registry, ...) -> (file stamps, entries)
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEWER = ROOT / 'outputs/toporetarget-human-pilot-20261026/viewer'
@@ -56,14 +57,30 @@ class Segment:
 
 
 class Segments:
-    def __init__(self, viewer=VIEWER, project=ROOT, registry=None, *, capture_root=None):
+    def __init__(self, viewer=VIEWER, project=ROOT, registry=None, *, capture_root=None, standalone=False):
         self.viewer = Path(viewer)
         self.project = Path(project).resolve()
         self.registry = Path(registry or self.project / 'data/ego/derived')
         self.capture_root = Path(capture_root).resolve() if capture_root is not None else None
+        self.standalone = standalone
+
+    def removal_marker(self, recording):
+        return self.registry / '.removed-recordings' / (identifier(recording) + '.json')
+
+    def is_removed(self, recording):
+        try:
+            marker = read(self.removal_marker(recording))
+        except FileNotFoundError:
+            return False
+        # Preparing the marker before moving the recording is safe on interruption.
+        return marker['recordingId'] == recording and not Path(marker['sourcePath']).exists()
 
     def session(self, recording, source):
         identifier(recording)
+        if self.is_removed(recording):
+            raise ValueError('该录制已从工作流移除')
+        if self.standalone and source != 'capture':
+            raise ValueError('独立采集工作台只接受本站录制')
         if source == 'ego_raw':
             root = self.project / 'data/ego/raw/sessions'
         elif source == 'touchscale_rgbd':
@@ -104,29 +121,85 @@ class Segments:
             raise ValueError('Imported recording format differs from the registered segment')
         if end > metadata['duration_s'] + .001:
             raise ValueError('Segment exceeds the original recording')
+        if source == 'capture':
+            from visuotactile.storage import paused_ranges
+
+            if any(start < hi and end > lo for lo, hi in paused_ranges(metadata)):
+                raise ValueError('片段跨越暂停区间，请在暂停前后分别选段。')
         if source == 'capture' and metadata.get('contact_calibration'):
             task = metadata['contact_calibration']
             lo, hi = task.get('task_start_s'), task.get('task_end_s')
             if not all(type(t) in (int, float) and math.isfinite(t) for t in (lo, hi)) or not lo <= start < end <= hi:
                 raise ValueError('正式片段须位于开始任务与结束任务之间')
+        # 2026-12-01: display-only fields (label, source) are not part of the segment identity, so naming or tagging a
+        # segment never changes its key nor makes 02/03/04 results stale; rows without them hash exactly as before.
+        keyed = {k: v for k, v in row.items() if k not in DISPLAY_FIELDS}
         revision = fingerprint(dict(recording=recording, segment=name, start=start, end=end,
-                                   metadata=fingerprint(metadata), row=row))
+                                   metadata=fingerprint(metadata), row=keyed))
         key = name if legacy else 'seg-' + revision[:32]
         return Segment(key, recording, name, revision, session, row, legacy)
 
     def catalog(self):
+        if self.standalone:
+            return {'clips': []}
         path = self.viewer / 'clip-catalog.json'
         return read(path) if path.is_file() else {'clips': []}
 
     def items(self, catalog=None):
+        with _registry_lock:
+            if catalog is not None:
+                return self._items(catalog)
+            # 2026-12-01 (load time): the index is rebuilt (catalog + every registry + every recording's metadata) on
+            # each page request (75-120 ms); reuse it while none of the files it reads changed
+            key = self._items_key()
+            hit = _ITEMS_CACHE.get(key[0])
+            if hit is not None and hit[0] == key[1]:
+                return list(hit[1])
+            entries = self._items(None)
+            _ITEMS_CACHE[key[0]] = (key[1], entries)
+            return list(entries)
+
+    def _items_key(self):
+        def stamp(path):
+            try:
+                st = path.stat()
+                return (str(path), st.st_mtime_ns, st.st_size)
+            except OSError:
+                return (str(path), None, None)
+        files = [self.viewer / 'clip-catalog.json', self.project / 'code/ego_capture/capture_config.json',
+                 self.registry / '.removed-recordings']
+        registries = sorted(self.registry.glob('*/segments.json'))
+        files += registries
+        roots = [self.project / 'data/ego/raw/sessions', self.project / 'data/ego/external/touchscale']
+        try:
+            config = read(self.project / 'code/ego_capture/capture_config.json')
+            roots.append(self.capture_root / 'sessions' if self.capture_root else self.project / config['output_root'] / 'sessions')
+        except (OSError, ValueError, KeyError):
+            pass
+        names = {r.parent.name for r in registries}
+        try:
+            names.add(read(self.viewer / 'clip-catalog.json').get('primary_session') or '')
+        except (OSError, ValueError):
+            pass
+        files += [root / name / 'metadata.json' for root in roots for name in sorted(names) if name]
+        ident = (str(self.viewer), str(self.project), str(self.registry), str(self.capture_root), self.standalone)
+        return ident, tuple(stamp(f) for f in files)
+
+    def _items(self, catalog):
         catalog = self.catalog() if catalog is None else catalog
         entries = []
         primary = catalog.get('primary_session')
+        if primary and self.is_removed(primary):
+            primary = None
         for row in catalog['clips']:
-            if row.get('session_id') == primary and not row.get('deleted') and row.get('recorded_status') == 'recorded':
+            # Retired legacy clips stay in the catalog as history but are replaced by registered segments.
+            if (row.get('session_id') == primary and not row.get('deleted') and not row.get('retired')
+                    and row.get('recorded_status') == 'recorded'):
                 entries.append(self.row(primary, row, legacy=True))
         for path in sorted(self.registry.glob('*/segments.json')):
             recording = identifier(path.parent.name)
+            if self.is_removed(recording):
+                continue
             if not path.resolve().is_relative_to(self.registry.resolve()):
                 raise ValueError('Segment registry path escapes its directory')
             data = read(path)
@@ -163,8 +236,140 @@ class Segments:
         return result[0]
 
     def public_catalog(self):
-        catalog = self.catalog()
-        return dict(catalog, clips=[s.public_row() for s in self.items(catalog)])
+        # 2026-12-01 (load time, 0.6-0.7 s per page load): reused while none of the files the rows read changed
+        entries = self.items()                   # cached index (same catalog file, keyed by its mtime)
+        key = (self._items_key(), tuple(self._row_stamps(s) for s in entries), self._recording_stamps())
+        ident = ('public',) + key[0][0]
+        hit = _ITEMS_CACHE.get(ident)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        out = dict(self.catalog(), clips=[self.workflow_row(s) for s in entries], recordings=self.recordings(entries))
+        _ITEMS_CACHE[ident] = (key, out)
+        return out
+
+    def _recording_stamps(self):
+        """Every metadata.json recordings() lists (station captures, raw archives, TouchScale imports)."""
+        try:
+            config = read(self.project / 'code/ego_capture/capture_config.json')
+            station = (self.capture_root / 'sessions') if self.capture_root else self.project / config['output_root'] / 'sessions'
+        except (OSError, ValueError, KeyError):
+            station = None
+        out = []
+        for root in (station, self.project / 'data/ego/raw/sessions', self.project / 'data/ego/external/touchscale'):
+            if root is None or not root.is_dir():
+                continue
+            for path in sorted(root.glob('*/metadata.json')):
+                try:
+                    st = path.stat()
+                    out.append((str(path), st.st_mtime_ns, st.st_size))
+                except OSError:
+                    pass
+        return tuple(out)
+
+    def _row_stamps(self, segment):
+        """File stamps behind workflow_row (alignment_state / delivery_status / frame_cache) and recordings()."""
+        from workflow_alignment import slice_path, RECORDING_WORLD
+        from workflow_frame_cache import cache_dir
+        derived = segment.session / 'derived'
+        files = [slice_path(segment), derived / RECORDING_WORLD, derived / 'recording-paired-frames.jsonl',
+                 derived / 'world-reference.json', derived / 'world-frame.json', derived / 'paired_frames.jsonl',
+                 derived / 'world-settings.json', segment.session / 'calibration.json', segment.session / 'metadata.json',
+                 self.viewer / 'computed' / segment.key / 'manifest-01-delivery.json',
+                 cache_dir(segment) / 'preview.json', cache_dir(segment) / 'overlay.json',
+                 self.project / 'outputs/capture-station/calibration/head-stereo/bindings.json']
+        out = []
+        for path in files:
+            try:
+                st = path.stat()
+                out.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append(None)
+        return segment.key, tuple(out)
+
+    def workflow_row(self, segment):
+        """Public row plus the backend's alignment and delivery state (the 01 picker does not infer them)."""
+        from workflow_alignment import alignment_state, delivery_status
+        row = segment.public_row()
+        if segment.legacy:
+            return row
+        try:
+            state = alignment_state(segment)
+        except (OSError, ValueError, KeyError):
+            state = dict(aligned=False, reason='世界系文件无法读取')
+        return dict(row, aligned=state['aligned'], alignmentReason=state.get('reason'),
+                    deliveryStatus=delivery_status(segment, self.viewer), frameCache=self.frame_cache(segment))
+
+    def input_status(self, segment):
+        from workflow_capture_inputs import capture_inputs
+
+        try:
+            payload = capture_inputs(segment, project=self.capture_root)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return dict(aligned=False, reason=str(error), deliveryStatus=None)
+        aligned = True if payload.get('worldFrame', {}).get('status') == 'available' else None
+        return dict(aligned=aligned, reason=None, deliveryStatus='observations_ready')
+
+    @staticmethod
+    def frame_cache(segment):
+        """Static URLs of the 01 segment display cache, versioned by file identity; None when absent."""
+        from workflow_frame_cache import PURPOSE, URL_ROOT, cache_dir, load_index
+        if load_index(segment) is None:
+            return None
+        folder = cache_dir(segment)
+        try:
+            stats = {name: (folder / name).stat() for name in ('preview.json', 'overlay.json')}
+        except OSError:
+            return None
+        base = f'{URL_ROOT}/{segment.recording_id}/{segment.key}/'
+        urls = {name.split('.')[0] + 'Url': f'{base}{name}?v={s.st_size:x}-{s.st_mtime_ns:x}' for name, s in stats.items()}
+        return dict(urls, purpose=PURPOSE)
+
+    def recordings(self, entries=None):
+        """The single recording list shown by capture and by the 01 workflow source picker.
+
+        Every closed station capture, archived raw session and imported TouchScale recording,
+        plus any recording that owns a registered segment. Same id: the station copy wins and the
+        raw archive is recorded as its archive.
+        """
+        entries = self.items() if entries is None else entries
+        by_recording = {}
+        for segment in entries:
+            if not self.is_removed(segment.recording_id):
+                by_recording.setdefault(segment.recording_id, []).append(segment.key)
+        if self.capture_root is None:
+            config = read(self.project / 'code/ego_capture/capture_config.json')
+            station = self.project / config['output_root'] / 'sessions'
+        else:
+            station = self.capture_root / 'sessions'
+        roots = (('capture', station), ('ego_raw', self.project / 'data/ego/raw/sessions'),
+                 ('touchscale_rgbd', self.project / 'data/ego/external/touchscale'))
+        rows = {}
+        for origin, root in roots:
+            for path in sorted(root.glob('*/metadata.json')) if root.is_dir() else ():
+                try:
+                    recording = identifier(path.parent.name)
+                    if self.is_removed(recording):
+                        continue
+                    meta = read(path)
+                except (OSError, ValueError):
+                    continue
+                if meta.get('session_id') != recording or meta.get('status') == 'recording':
+                    continue
+                if recording in rows:
+                    rows[recording].setdefault('archives', []).append(origin)
+                    continue
+                touchscale = meta.get('recording_format') == 'touchscale_rgbd'
+                label = ('TouchScale · ' + str(meta.get('modelLabel') or meta.get('object_id'))) if touchscale else (
+                    meta.get('name') or meta.get('display_name') or meta.get('object_id') or recording)
+                rows[recording] = dict(recordingId=recording, origin='touchscale_rgbd' if touchscale else origin,
+                                       label=label, objectId=meta.get('object_id'), sceneId=meta.get('scene_id'),
+                                       split=meta.get('split'), durationS=meta.get('duration_s'))
+        for recording in by_recording:
+            rows.setdefault(recording, dict(recordingId=recording, origin='registry_only', label=recording))
+        for recording, row in rows.items():
+            row['segments'] = by_recording.get(recording, [])
+            row['segmentCount'] = len(row['segments'])
+        return sorted(rows.values(), key=lambda row: row['recordingId'], reverse=True)
 
 
 
@@ -192,28 +397,78 @@ def review_intervals(recording, duration, guided=None, *, registry=None):
             continue
         key = (segment.segment_id, round(start, 3), round(end, 3))
         items[key] = dict(items.get(key, {}), name=segment.segment_id, startS=start, endS=end,
-                          category=segment.row.get('category'), workflow=segment.identity())
+                          category=segment.row.get('category'), workflow=segment.identity(),
+                          **{field:segment.row[field] for field in DISPLAY_FIELDS if field in segment.row})
     return sorted(items.values(), key=lambda row: (row['startS'], row['endS'], row['name']))
 
-def register(recording, name, start, end, category='normal', *, segments=None, preview_root=ROOT):
-    if category not in {'normal', 'miss', 'adjust', 'abort', 'reference'}:
+SEGMENT_SOURCES = ('auto', 'manual_mark', 'guided', 'manual')
+DISPLAY_FIELDS = ('label', 'source')     # shown in the catalog / inspector; excluded from the segment key
+
+
+def display_fields(label=None, source=None):
+    """Optional segment label (operator text, <= 80 chars) and where the interval came from; {} when neither given."""
+    out = {}
+    if label is not None:
+        if not isinstance(label, str) or len(label.strip()) > 80:
+            raise ValueError('分段标签需为 80 字以内的文本')
+        if label.strip():
+            out['label'] = label.strip()
+    if source is not None:
+        if source not in SEGMENT_SOURCES:
+            raise ValueError(f'分段来源只能是 {SEGMENT_SOURCES}')
+        out['source'] = source
+    return out
+
+
+def register(recording, name, start, end, category='normal', *, label=None, source=None, segments=None,
+             preview_root=ROOT):
+    if category not in {'normal', 'miss', 'adjust', 'abort', 'reference', 'sync', 'hand_identity'}:
         raise ValueError('Unsupported segment category')
     segments = segments or Segments()
-    row = dict(id=name, start_s=start, end_s=end, category=category, recorded_status='recorded')
+    row = dict(id=name, start_s=start, end_s=end, category=category, recorded_status='recorded',
+               **display_fields(label, source))
     item = segments.row(recording, row)
     quality = read(item.session / 'derived/quality.json')
     if quality.get('session_id') != item.recording_id or not quality.get('stereo_pairs_paired'):
         raise ValueError('First finish recording QC with a verified stereo pair index')
     from workflow_capture_inputs import capture_inputs, publish_json
-    capture_inputs(item, project=preview_root)
+    # The frame and its origin belong to the recording. Registration only exports this interval.
+    whole = False
+    if segments.standalone:
+        capture_inputs(item, project=preview_root)
+    else:
+        from workflow_alignment import NOT_ALIGNED, RECORDING_WORLD, segment_world
+
+        whole = (item.session/'derived'/RECORDING_WORLD).is_file()
+        if whole:
+            _, _, problem = segment_world(item)
+            stale = problem not in (None, NOT_ALIGNED)
+        else:
+            stale = capture_inputs(item, project=preview_root).get('worldFrame', {}).get('status') == 'stale'
+        if stale:
+            raise ValueError('此录制的标定或帧索引已更新，请先重新整理世界坐标。')
     path = segments.registry / recording / 'segments.json'
     with _registry_lock:
-        if any(s.recording_id == recording and s.segment_id == name for s in segments.items()):
-            raise ValueError('该录制已有同名片段，请使用不同名称。')
-        data = read(path) if path.exists() else dict(schema='ego-workflow-segments-v1',
-                                                     recordingId=recording, segments=[])
-        data['segments'].append(row)
-        publish_json(path, data)
+        if segments.is_removed(recording):
+            raise ValueError('该录制已从工作流移除')
+        existing = next((s for s in segments.items() if s.recording_id==recording and s.segment_id==name),None)
+        manifest = segments.viewer/'computed'/item.key/'manifest-01-delivery.json'
+        if existing:
+            if not whole or existing.key!=item.key or manifest.is_file():
+                raise ValueError('该录制已有同名片段，请使用不同名称。')
+        else:
+            data = read(path) if path.exists() else dict(schema='ego-workflow-segments-v1',
+                                                         recordingId=recording, segments=[])
+            data['segments'].append(row)
+            publish_json(path, data)
+        if whole and (item.session/'derived/world-reference.json').is_file():
+            from workflow_delivery import write_delivery
+            _, delivered = write_delivery(item.key,viewer=segments.viewer,segments=segments,project=segments.project)
+            if (delivered.get('sampling') or {}).get('gridSource') == 'full_rate_packets':
+                # 01 display cache on the new delivery grid (display only; the delivery never reads it). Without it
+                # the page falls back to the ~5 Hz QC previews (009, 2026-11-29).
+                from workflow_frame_cache import ensure_cache
+                ensure_cache([item.key], segments, workers=1)
     return item.identity()
 
 

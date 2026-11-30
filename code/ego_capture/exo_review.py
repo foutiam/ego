@@ -77,7 +77,7 @@ def _imported_index(path, size, mtime_ns):
 
 @lru_cache(maxsize=24)
 def _live_index(path, size, mtime_ns, time_base, start_ns, expected_frames):
-    source, timeline = [], []
+    source, timeline, source_frames = [], [], []
     rows = 0
     with path.open(encoding='utf-8-sig', newline='') as handle:
         for number, row in enumerate(csv.DictReader(handle)):
@@ -92,9 +92,10 @@ def _live_index(path, size, mtime_ns, time_base, start_ns, expected_frames):
             if not timeline or session > timeline[-1]:
                 source.append(pts)
                 timeline.append(session)
+                source_frames.append(number)
     if rows != expected_frames or not source:
         raise ValueError('直连 EXO 接收索引缺帧')
-    return tuple(timeline), tuple(source)
+    return (tuple(timeline), tuple(source)), tuple(source_frames)
 
 
 def _valid_clock(report, model, name, basis, *, modes):
@@ -127,9 +128,12 @@ class ReviewExo:
     sync: str = 'unavailable'
     reason: str | None = None
     index: tuple = ((), ())
+    source_frame_indices: tuple = ()
     axes: tuple | None = None
     media_clock: dict | None = None
     media_anchors: bool = False
+    head_clock: dict | None = None
+    table_check: dict | None = None
 
     def __post_init__(self):
         if self.path is None:
@@ -164,8 +168,10 @@ class ReviewExo:
         end = min(self.duration, self.review_time(timeline[-1]))
         return (start, end) if start <= end else None
 
-    def describe(self):
+    def describe(self, *, media=True):
         result = dict(id=self.id, label=self.label, source=self.source, sync=self.sync, reason=self.reason)
+        if self.table_check:
+            result['tableCheck'] = self.table_check
         if self.path is None:
             return result
         width, height, interval, media_origin_known = self.dimensions
@@ -176,9 +182,9 @@ class ReviewExo:
             result.update(sync='unavailable', reason='原片没有覆盖当前录制的时段')
         if bounds is not None:
             result.update(start_s=bounds[0], end_s=bounds[1], frame_url=self.url('frame'))
-            if media_origin_known and self.media_clock is not None:
+            if media and media_origin_known and self.media_clock is not None:
                 result['media_clock'] = self.media_clock
-            if media_origin_known and self.media_anchors:
+            if media and media_origin_known and self.media_anchors:
                 times, pts = self.index
                 result['media_anchors'] = tuple(zip(times, pts))
         return result
@@ -186,19 +192,35 @@ class ReviewExo:
     def poster(self):
         return _frame_jpeg(*self.file_identity, None)
 
+    @property
+    def match_tolerance(self):
+        return min(.15, max(.03, (self.dimensions[2] or .04) * 1.5))
+
+    def head_time(self, device_ns, receipt_s, metadata):
+        if self.head_clock is not None:
+            return _exposure_time(device_ns / 1e9, self.head_clock, metadata)
+        return receipt_s
+
+    def frame_index(self, target):
+        times, _ = self.index
+        if not times or target is None or not times[0] <= target <= times[-1]:
+            return None
+        position = bisect_left(times, target)
+        candidates = range(max(0, position - 1), min(len(times), position + 1))
+        nearest = min(candidates, key=lambda i: abs(times[i] - target))
+        # Leave actual gaps visible.
+        return nearest if abs(times[nearest] - target) <= self.match_tolerance else None
+
+    def frame_at(self, index):
+        pts = self.index[1]
+        return _frame_jpeg(*self.file_identity, pts[index]) if 0 <= index < len(pts) else None
+
     def frame(self, review_time):
         bounds = self.coverage()
         if bounds is None or not bounds[0] <= review_time <= bounds[1]:
             return None
-        times, pts = self.index
-        target = self.exposure_time(review_time)
-        position = bisect_left(times, target)
-        candidates = range(max(0, position - 1), min(len(times), position + 1))
-        nearest = min(candidates, key=lambda i: abs(times[i] - target))
-        # Prevent a previous frame from masquerading as coverage across an absent interval.
-        allowed = min(.15, max(.03, (self.dimensions[2] or .04) * 1.5))
-        return (_frame_jpeg(*self.file_identity, pts[nearest])
-                if abs(times[nearest] - target) <= allowed else None)
+        index = self.frame_index(self.exposure_time(review_time))
+        return None if index is None else self.frame_at(index)
 
 
 @lru_cache(maxsize=64)
@@ -237,6 +259,7 @@ def _apply_qr(track, clock, head, metadata, index):
         raw, optical = review_camera_axes(track.folder, metadata, head)
         if len(raw) and len(optical):
             track.axes = raw, optical
+            track.head_clock = head
     if track.axes is None:
         track.sync = 'host_receipt'
         track.reason = ('EXO 有二维码偏移，头戴画面使用电脑接收时间' if clock['mode'] == 'offset_only'
@@ -281,6 +304,8 @@ def _imported_views(folder, metadata, report):
             track = ReviewExo(role, label, 'imported', folder, metadata['duration_s'], video, reason=reason)
         except (OSError, ValueError, av.error.FFmpegError):
             track = ReviewExo(role, label, 'imported', folder, metadata['duration_s'], reason='原片不可读取')
+        validation = camera.get('validation') or {}
+        track.table_check = {'status': validation.get('status'), 'rmsPx': validation.get('holdout_rms_px')}
         views.append(track)
         clock = camera.get('clock')
         if track.path is None:
@@ -330,8 +355,9 @@ def _live_views(folder, metadata, report):
         try:
             if path is None:
                 raise ValueError('未保存相机接收时间')
-            index = _live_index(*_file_identity(path), float(Fraction(source['video_time_base'])),
-                                metadata['start_mono_ns'], source['frames'])
+            index, track.source_frame_indices = _live_index(
+                *_file_identity(path), float(Fraction(source['video_time_base'])),
+                metadata['start_mono_ns'], source['frames'])
         except (ValueError, OSError, KeyError, TypeError, ZeroDivisionError) as error:
             track.reason = str(error)
             continue

@@ -195,9 +195,14 @@ def test_disabled_cam0_pose_does_not_initialize_inference(monkeypatch):
         raise AssertionError('disabled pose must not initialize a detector')
     monkeypatch.setattr(devices, 'HandPose', forbidden)
     d = devices.Devices.__new__(devices.Devices)
-    d.config = {'vision_pose_enabled': False}
+    d.config = {'pose_fps': 10}
     d.lock = threading.RLock()
-    d.state = {}
+    d.vision_sides = ()
+    d.state = {'pose': {'enabled': False, 'model_ready': False}}
+    d.latest = [None, None]
+    d.stop = threading.Event()
+    waits = iter([False, True])
+    monkeypatch.setattr(d.stop, 'wait', lambda seconds: next(waits))
     d._pose()
     assert d.state['pose']['enabled'] is False
     assert d.state['pose']['model_ready'] is False

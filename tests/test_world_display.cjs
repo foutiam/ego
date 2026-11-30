@@ -70,3 +70,32 @@ test('fresh IMU orientation displays held position without asserting fresh visua
   w.ego_head.pose_mono_ns=31;w.ego_head.imu_hold_remaining_ms=50;d.update(w,2000);
   assert.equal(d.sample(2050),null);
 });
+
+test('an Ego wrist can bridge a short missing tag without extending older geometry', () => {
+  const display = new WorldDisplay.WristDisplay();
+  const left = {status:'stereo_supported', wrist:{origin:[.02,0,.6]}};
+  display.update('cam0', {left}, '34', 35, 1000);
+  assert.equal(display.sample(1000).left.holding, false);
+  display.update('cam0', {left:{status:'no_marker'}}, '35', 35, 1080);
+  assert.equal(display.sample(1080).left.holding, true);
+  assert.deepEqual(display.sample(1080).left.wrist, left.wrist);
+  display.update('cam0', {left}, '34', 210, 1175);
+  assert.equal(display.sample(1350).left, undefined);
+  display.update('cam0', {left}, '36', 30, 1250);
+  display.update('cam0', {left:{status:'disagree'}}, '37', 25, 1280);
+  assert.equal(display.sample(1280).left, undefined);
+  display.update('cam0', {left}, '38', 20, 1300);
+  display.update('new camera', {}, '39', 35, 1320);
+  assert.deepEqual(display.sample(1320), {});
+});
+
+test('camera overlay applies the selected eye transform and letterboxes the video', () => {
+  const lens = {model:'fisheye', K:[[400,0,480],[0,405,270],[0,0,1]], D:[-.025,0,0,0], image_size:[960,540]};
+  const cam0 = WorldDisplay.cameraProjector(lens, 960, 640);
+  const cam1 = WorldDisplay.cameraProjector({...lens, fromCam0:[[1,0,0,-.06],[0,1,0,0],[0,0,1,0]]}, 960, 640);
+  assert.deepEqual(cam0([0,0,1]), [480,320]);
+  assert.deepEqual(cam1([.06,0,1]), [480,320]);
+  assert.equal(cam1([0,0,-1]), null);
+  const theta = Math.atan(.5);
+  assert(Math.abs(cam1([.56,0,1])[0] - (480+400*theta*(1-.025*theta**2))) < 1e-8);
+});

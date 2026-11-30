@@ -322,8 +322,7 @@ def device_calibration_report(calibration, transforms, identity, *, eye_assignme
     recorded = {str(k): str(v).lower() for k, v in
                 ((eye_assignment or {}).get('streams') or {}).items()}
     eye_rows = {topic: recorded.get(topic, STATUS_UNKNOWN) for topic in streams}
-    eyes_resolved = bool(eye_rows) and all(
-        value in ('left', 'right') for value in eye_rows.values())
+    eyes_resolved = sorted(eye_rows.values()) == ['left', 'right']
     identity = identity or {}
     return {
         'schema': 'camera-device-calibration-report-v1',

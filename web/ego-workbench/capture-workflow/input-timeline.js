@@ -5,22 +5,26 @@
   const leftPad = 45, rightPad = 15;
   const labels = {thumb:'拇指', index:'食指', middle:'中指', ring:'无名指', pinky:'小指'};
   const fmt = t => t.toFixed(3) + ' s';
+  const handLabels = {left:'左手', right:'右手'};
+  const handColors = {left:'#78d9c7', right:'#f2bb76'};
 
   function channelLabel(channel) {
+    if (channel.offset == null) return channel.label;
     const [finger, site] = channel.label.split('_');
     const annotation = labels[finger] ? labels[finger] + (site === 'bend' ? '弯曲' : ' ' + (site || '')) : '';
     return [annotation.trim(), '字节 ' + channel.offset].filter(Boolean).join(' · ');
   }
 
-  function create(panel, seek) {
+  function create(panel, seek, onHands) {
     panel.innerHTML = [
       '<header class="input-timeline-head"><h3 id="inputTactileTitle">原始触觉</h3>',
       '<div class="input-timeline-controls">',
-      '<select class="input-touch-channel" aria-label="触觉通道" disabled><option>触压通道峰值</option></select>',
+      '<select class="input-touch-mode" aria-label="触觉显示" hidden></select>',
+      '<select class="input-touch-channel" aria-label="触觉通道" hidden></select>',
       '<select class="input-touch-clock" aria-label="触觉时间基准" hidden>',
       '<option value="aligned">校准时间</option><option value="raw">原始接收时间</option></select>',
       '</div></header>',
-      '<p class="input-timeline-readout"></p>',
+      '<div class="input-timeline-status"><p class="input-timeline-readout"></p><div class="input-touch-legend"></div></div>',
       '<div class="input-timeline-plot" hidden>',
       '<canvas class="input-waveform" aria-hidden="true"></canvas>',
       '<canvas class="input-waveform-cursor" role="slider" tabindex="0" aria-label="触觉时间轴" aria-orientation="horizontal"></canvas>',
@@ -30,9 +34,11 @@
     const pick = selector => panel.querySelector(selector);
     const graph = pick('.input-timeline-plot'), wave = pick('.input-waveform'), cursor = pick('.input-waveform-cursor');
     const readout = pick('.input-timeline-readout'), channel = pick('.input-touch-channel'), clock = pick('.input-touch-clock');
-    const markers = pick('.input-timeline-markers');
+    const mode = pick('.input-touch-mode'), legend = pick('.input-touch-legend'), markers = pick('.input-timeline-markers');
     let clip = null, payload = null, current = null, controller;
-    let rawCounts = null, times = [], values = [], events = [], key = '';
+    let series = [], events = [], key = '';
+    const channelData = new Map();
+    const valueLabels = new Map();
     let width = 0, height = 0, endY = 0, maxY = 1;
 
     function scaleX(time) {
@@ -64,32 +70,96 @@
       }
     }
 
+    function renderLegend() {
+      legend.replaceChildren();
+      valueLabels.clear();
+      for (const curve of series) {
+        const item = document.createElement('span');
+        item.className = 'input-touch-hand';
+        item.title = clock.value !== 'raw' && curve.aligned ? '视触校准时间' : '主机接收时间';
+        item.style.setProperty('--hand-color', handColors[curve.hand]);
+        const value = document.createElement('b');
+        item.append(handLabels[curve.hand], ' ', value);
+        legend.appendChild(item);
+        valueLabels.set(curve.hand, value);
+      }
+    }
+
     function chooseSeries() {
       if (!payload) return;
-      const n = payload.channels.length;
-      const index = Number(channel.value);
-      const included = payload.channels.map((item, i) => /bend/i.test(item.label) ? -1 : i).filter(i => i >= 0);
-      const columns = index >= 0 ? [index] : included.length ? included : payload.channels.map((_, i) => i);
-      const stamps = clock.value === 'raw' ? payload.rawTimeS : payload.alignedTimeS || payload.rawTimeS;
-      const points = [];
-      for (let i = 0; i < stamps.length; i++) {
-        if (stamps[i] < clip.start || stamps[i] >= clip.end) continue;
-        let peak = 0;
-        for (const col of columns) peak = Math.max(peak, rawCounts[i * n + col]);
-        points.push([stamps[i], peak]);
-      }
-      if (stamps === payload.alignedTimeS) points.sort((a, b) => a[0] - b[0]);
-      times = [];
-      values = [];
-      for (const [time, peak] of points) {
-        const last = times.length - 1;
-        if (times[last] === time) values[last] = Math.max(values[last], peak);
-        else {
-          times.push(time);
-          values.push(peak);
+      const hand = mode.value;
+      channel.hidden = hand === 'all';
+      if (hand === 'all') {
+        series = payload.curves.map(curve => ({
+          hand:curve.hand,
+          aligned:curve.aligned,
+          points:clock.value === 'raw' && curve.rawSamples ? curve.rawSamples : curve.samples
+        }));
+      } else {
+        const data = channelData.get(hand);
+        if (!data) return;
+        const index = Number(channel.value);
+        const timestamps = clock.value === 'raw' ? data.rawTimeS : data.alignedTimeS || data.rawTimeS;
+        const points = [];
+        for (let i = 0; i < timestamps.length; i++) {
+          const time = timestamps[i], value = data.counts[i * data.channels.length + index];
+          if (time < clip.start || time >= clip.end) continue;
+          points.push([time, value]);
         }
+        if (timestamps === data.alignedTimeS) points.sort((a, b) => a[0] - b[0]);
+        series = [{hand, points, aligned:Boolean(data.alignedTimeS)}];
       }
+      renderLegend();
+      graph.hidden = false;
       paint();
+    }
+
+    async function fetchView(view, request) {
+      const scope = clip;
+      const params = new URLSearchParams({...scope.ref, view});
+      const response = await fetch('/api/workflow/tactile-series?' + params, {signal:request.signal, cache:'no-store'});
+      const data = await response.json();
+      if (!response.ok || !Object.entries(scope.ref).every(([k,v]) => data[k] === v) ||
+          data.startS !== scope.start || data.endS !== scope.end) throw Error(data.error || '触觉记录未能匹配该片段');
+      return data;
+    }
+
+    async function changeMode() {
+      const hand = mode.value, request = controller;
+      if (hand === 'all') {
+        chooseSeries();
+        return;
+      }
+      try {
+        if (!channelData.has(hand)) {
+          channel.hidden = true;
+          clearSeries('正在读取' + handLabels[hand] + '通道…');
+          const data = await fetchView(hand, request);
+          if (controller !== request) return;
+          if (data.status !== 'ready' || data.hand !== hand) throw Error('该片段无可读的单通道样本');
+          data.counts = Uint8Array.from(atob(data.rawCounts), char => char.charCodeAt(0));
+          if (!data.channels.length || data.counts.length !== data.rawTimeS.length * data.channels.length ||
+              (data.alignedTimeS && data.alignedTimeS.length !== data.rawTimeS.length)) {
+            throw Error('触觉通道与样本数不一致');
+          }
+          channelData.set(hand, data);
+        }
+        if (mode.value !== hand) return;
+        channel.replaceChildren(...channelData.get(hand).channels.map((item, i) => new Option(channelLabel(item), String(i))));
+        chooseSeries();
+      } catch (error) {
+        if (controller !== request || request.signal.aborted || mode.value !== hand) return;
+        mode.value = 'all';
+        chooseSeries();
+        readout.textContent = error.message + ' · 已显示全部通道';
+      }
+    }
+
+    function clearSeries(message) {
+      series = [];
+      graph.hidden = true;
+      renderLegend();
+      readout.textContent = message;
     }
 
     function context(canvas) {
@@ -106,8 +176,9 @@
       ({width, height} = graph.getBoundingClientRect());
       if (!width || !height || width <= leftPad + rightPad) return;
       endY = height - 25;
-      const peak = values.reduce((previous, value) => Math.max(previous, value), 0);
-      maxY = Math.max(5, Math.ceil(peak / 5) * 5);
+      const percent = mode.value === 'all';
+      const peak = series.reduce((high, curve) => curve.points.reduce((max, [, value]) => Math.max(max, value ?? 0), high), 0);
+      maxY = percent ? 100 : Math.max(10, Math.ceil(peak / 10) * 10);
       const y = value => endY - (endY - 11) * value / maxY;
       const c = context(wave);
       context(cursor);
@@ -121,7 +192,7 @@
         c.moveTo(leftPad, line);
         c.lineTo(width - rightPad, line);
         c.stroke();
-        c.fillText(String(value), leftPad - 7, line + 4);
+        c.fillText(value + (percent ? '%' : ''), leftPad - 7, line + 4);
       }
       c.textAlign = 'center';
       const duration = clip.end - clip.start;
@@ -140,38 +211,66 @@
 
       c.textAlign = 'right';
       c.fillText(duration.toFixed(3) + ' s', width - rightPad, height - 8);
-      c.strokeStyle = '#78d9c7';
-      c.lineWidth = 1.25;
-      c.beginPath();
+      for (const curve of series) drawCurve(c, curve, y, percent ? Infinity : .1);
+      paintCursor();
+    }
+
+    function drawCurve(c, curve, y, maxGap) {
+      c.strokeStyle = handColors[curve.hand];
+      c.fillStyle = c.strokeStyle;
+      c.lineWidth = 1.4;
+      const trace = new Path2D(), dots = new Path2D();
       // Draw extrema per pixel so narrow peaks survive on smaller screens.
       let lastX = -1, seen = false, lastTime, low, high;
       const flush = () => {
         if (!seen) return;
-        c.lineTo(lastX, y(low));
-        c.lineTo(lastX, y(high));
+        trace.lineTo(lastX, y(low));
+        trace.lineTo(lastX, y(high));
       };
-      for (let i = 0; i < times.length; i++) {
-        const x = Math.floor(scaleX(times[i]));
-        if (x === lastX && times[i] - lastTime <= .1) {
-          low = Math.min(low, values[i]);
-          high = Math.max(high, values[i]);
+      for (const [time, value] of curve.points) {
+        if (value == null) {
+          flush();
+          seen = false;
+          continue;
+        }
+        const x = Math.floor(scaleX(time));
+        if (seen && x === lastX && time - lastTime <= maxGap) {
+          low = Math.min(low, value);
+          high = Math.max(high, value);
         } else {
           flush();
-          const next = !seen || times[i] - lastTime > .1 ? 'moveTo' : 'lineTo';
-          c[next](x, y(values[i]));
+          if (!seen || time - lastTime > maxGap) {
+            dots.moveTo(x + 1.25, y(value));
+            dots.arc(x, y(value), 1.25, 0, 2 * Math.PI);
+            trace.moveTo(x, y(value));
+          } else {
+            trace.lineTo(x, y(value));
+          }
           lastX = x;
-          low = high = values[i];
+          low = high = value;
           seen = true;
         }
-        lastTime = times[i];
+        lastTime = time;
       }
       flush();
-      c.stroke();
-      paintCursor();
+      c.stroke(trace);
+      c.fill(dots);
+    }
+
+    function nearestValue(points, time, maxGap) {
+      let lo = 0, hi = points.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (points[mid][0] < time) lo = mid + 1;
+        else hi = mid;
+      }
+      const before = points[lo - 1], after = points[lo];
+      const nearest = !after || (before && time - before[0] <= after[0] - time) ? before : after;
+      return nearest && Math.abs(nearest[0] - time) <= maxGap ? nearest[1] : null;
     }
 
     function paintCursor() {
-      if (!clip || !payload || !width) return;
+      if (!clip || !payload || graph.hidden || !width) return;
       const c = cursor.getContext('2d');
       c.clearRect(0, 0, width, height);
       const t = Number.isFinite(current) ? Math.max(clip.start, Math.min(current, clip.end)) : clip.start;
@@ -182,70 +281,60 @@
       c.moveTo(x, 8);
       c.lineTo(x, endY);
       c.stroke();
-      let lo = 0, hi = times.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (times[mid] < t) lo = mid + 1;
-        else hi = mid;
+      readout.textContent = '+' + fmt(t - clip.start) + ' · 录制 ' + fmt(t);
+      const percent = mode.value === 'all';
+      const measurements = [];
+      for (const curve of series) {
+        const value = nearestValue(curve.points, t, percent ? .25 : .1);
+        const display = value == null ? '—' : percent ? Math.round(value) + '%' : value + ' counts';
+        valueLabels.get(curve.hand).textContent = display;
+        measurements.push(handLabels[curve.hand] + ' ' + display);
       }
-      const bin = lo >= times.length || lo > 0 && t - times[lo - 1] <= times[lo] - t ? lo - 1 : lo;
-      const observed = bin >= 0 && Math.abs(times[bin] - t) <= .1;
-      const count = observed ? values[bin] + ' counts' : '该时刻无样本';
-      readout.textContent = '+' + fmt(t - clip.start) + ' · 录制 ' + fmt(t) + ' · ' + count;
       cursor.setAttribute('aria-valuemin', '0');
       cursor.setAttribute('aria-valuemax', (clip.end - clip.start).toFixed(3));
       cursor.setAttribute('aria-valuenow', (t - clip.start).toFixed(3));
-      cursor.setAttribute('aria-valuetext', readout.textContent);
+      cursor.setAttribute('aria-valuetext', [readout.textContent, ...measurements].join(' · '));
     }
 
     async function setClip(next) {
-      const nextKey = next?.ref.segmentRevision || '';
+      const nextKey = next ? next.ref.clip + ':' + next.ref.segmentRevision : '';
       if (key === nextKey) return;
       key = nextKey;
       controller?.abort();
       payload = null;
       current = null;
       events = [];
-      times = values = [];
+      channelData.clear();
       clip = next;
+      onHands?.([]);
       panel.hidden = !clip;
-      graph.hidden = true;
-      channel.disabled = true;
-      clock.hidden = true;
+      mode.hidden = channel.hidden = clock.hidden = true;
+      clearSeries('正在读取原始触觉…');
       renderMarkers();
       if (!clip) return;
-      readout.textContent = '正在读取该片段的原始触觉…';
       const request = new AbortController();
       controller = request;
       try {
-        const response = await fetch('/api/workflow/tactile-series?' + new URLSearchParams(clip.ref),
-                                     {signal:request.signal, cache:'no-store'});
-        const data = await response.json();
-        if (controller !== request) return;
-        if (!response.ok || !Object.entries(clip.ref).every(([k,v]) => data[k] === v) ||
-            data.startS !== clip.start || data.endS !== clip.end) throw Error('触觉记录未能匹配该片段');
-        if (data.status !== 'ready') {
-          readout.textContent = '该片段无可读的原始手套触觉记录。';
+        const data = await fetchView('aggregate', request);
+        if (controller !== request || request.signal.aborted) return;
+        if (data.status !== 'ready' || !data.curves?.length) {
+          readout.textContent = '该片段无原始手套触觉。';
           return;
         }
-        rawCounts = Uint8Array.from(atob(data.rawCounts), char => char.charCodeAt(0));
-        if (rawCounts.length !== data.rawTimeS.length * data.channels.length ||
-            (data.alignedTimeS && data.alignedTimeS.length !== data.rawTimeS.length)) {
-          throw Error('触觉通道与样本数不一致');
-        }
         payload = data;
-        channel.replaceChildren(new Option('触压通道峰值', '-1'),
-          ...data.channels.map((item, i) => new Option(channelLabel(item), String(i))));
-        channel.disabled = false;
-        clock.hidden = !data.alignedTimeS;
-        clock.value = data.alignedTimeS ? 'aligned' : 'raw';
-        graph.hidden = false;
+        onHands?.(data.curves.map(curve => curve.hand));
+        mode.replaceChildren(new Option('全部通道 · 归一化', 'all'),
+          ...data.curves.map(({hand}) => new Option(handLabels[hand] + ' · 单通道', hand)));
+        mode.hidden = false;
+        clock.hidden = !data.curves.some(curve => curve.rawSamples);
+        clock.value = clock.hidden ? 'raw' : 'aligned';
         chooseSeries();
       } catch (error) {
         if (controller === request && !request.signal.aborted) readout.textContent = error.message;
       }
     }
 
+    mode.onchange = changeMode;
     channel.onchange = clock.onchange = chooseSeries;
     cursor.onclick = event => {
       localSeek(atPixel(event.clientX - cursor.getBoundingClientRect().left));

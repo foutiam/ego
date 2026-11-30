@@ -174,6 +174,7 @@ class Message:
     host_ns: int
     host_mono_ns: int
     end_offset: int
+    begin_offset: int = 0
 
 
 class VisioDecoder:
@@ -198,7 +199,8 @@ class VisioDecoder:
                 header_size = raw[0]
                 if header_size > len(raw) - 3: raise ValueError('Invalid header size')
                 h = protobuf(raw[1:1 + header_size]); payload = raw[1 + header_size:-2]
-                msg = Message(first(h, 1), first(h, 2), stamp_ns(first(h, 3, b'')), payload, host_ns, mono_ns, self.consumed)
+                msg = Message(first(h, 1), first(h, 2), stamp_ns(first(h, 3, b'')), payload,
+                              host_ns, mono_ns, self.consumed, self.consumed - at - 1)
                 if msg.stream_id == 1:
                     p = protobuf(payload)
                     self.identity = {'name':string(p,1), 'firmware':string(p,3), 'hardware':string(p,4),

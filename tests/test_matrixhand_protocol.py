@@ -89,3 +89,110 @@ def test_legacy_548_byte_protocol_still_decodes():
     result = decoder.feed(legacy[13:] + legacy)
     assert result == [(legacy, 548), (legacy, 1096)]
     assert decode_frame(legacy)['emf']['valid_mask'] == 31
+
+
+
+@pytest.mark.parametrize('right_wire', ['qnbot', 'matrixhand'])
+def test_review_normalizes_each_glove_on_its_own_receipt_clock(tmp_path, right_wire):
+    from ego_capture.recorded_tactile import review_touch_curves
+
+    origin = 2_000_000_000
+    meta = dict(start_mono_ns=origin, glove_sides=['left', 'right'],
+                glove_wire_protocol='matrixhand_v1')
+    (tmp_path / 'metadata.json').write_text(json.dumps(meta))
+    left = [raw for raw, _ in GloveDecoder().feed(WIRE)]
+    right = []
+    for index, raw in enumerate(left):
+        if right_wire == 'matrixhand':
+            frame = bytearray(raw)
+            frame[494 + 9] = 0
+            frame[32] = index * 20
+            struct.pack_into('<H', frame, len(frame) - 2, crc16(frame[:-2]))
+        else:
+            frame = bytearray(glove_analysis_view(raw))
+            frame[466 + 9] = 0
+            frame[6] = index * 20
+            struct.pack_into('<H', frame, 546, sum(frame[:546]) & 0xffff)
+        assert glove_side(frame) == 'right'
+        right.append(frame)
+
+    for name, frames, start in [('glove', left, .1), ('glove_right', right, .3)]:
+        (tmp_path / f'{name}.bin').write_bytes(b''.join(frames))
+        with (tmp_path / f'{name}-reads.csv').open('w', encoding='utf-8', newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(['host_ns', 'host_mono_ns', 'offset', 'length'])
+            for index, frame in enumerate(frames):
+                stamp = origin + round((start + index*.01) * 1e9)
+                writer.writerow([stamp, stamp, index*len(frame), len(frame)])
+
+    curves = {curve['hand']: curve for curve in review_touch_curves(tmp_path, meta, {})}
+    assert set(curves) == {'left', 'right'}
+    assert [t for t, _ in curves['left']['samples']] == [.1, .11, .12, .13]
+    assert [t for t, _ in curves['right']['samples']] == [.3, .31, .32, .33]
+    assert curves['right']['channels'] == 460
+    levels = [level for _, level in curves['right']['samples']]
+    assert all(0 <= level <= 100 for level in levels) and max(levels) == 100
+
+    (tmp_path / 'glove.bin').unlink()
+    assert [curve['hand'] for curve in review_touch_curves(tmp_path, meta, {})] == ['right']
+    (tmp_path / 'glove_right-reads.csv').unlink()
+    assert review_touch_curves(tmp_path, meta, {}) == []
+
+
+def test_station_import_preserves_matrixhand_and_world_streams(tmp_path, monkeypatch):
+    import time
+    from ego_capture.application import Application
+    from ego_capture.recorded_tactile import pressure_at
+    from visuotactile.pipeline import process_session
+
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    config = tmp_path / 'capture.json'
+    config.write_bytes((ROOT / 'configs/ego-capture.example.json').read_bytes())
+    app = Application(config, standalone=True, connect_devices=False)
+    try:
+        folder = app.inbox / 'matrixhand-fixture'
+        folder.mkdir()
+        camera = b'camera index fixture'
+        for name, data in [('camera', camera), ('glove', WIRE)]:
+            (folder / (name + '.bin')).write_bytes(data)
+            (folder / (name + '-reads.csv')).write_text(
+                'host_ns,host_mono_ns,elapsed_s,offset,length\n'
+                f'1000000000,2000000000,0,0,{len(data)}\n', encoding='utf-8')
+        meta = dict(session_id=folder.name, format_version=1, status='saved', duration_s=.1,
+                    start_host_ns=1000000000, start_mono_ns=2000000000,
+                    raw_bytes=len(camera) + len(WIRE), glove_sides=['left'],
+                    glove_wire_protocol='matrixhand_v1')
+        calibration = dict(touch_offsets=[6, 465], touch_channel_labels=[], touch_baseline=[0, 0],
+                           touch_channel_map_source='new_glove_unverified')
+        for name, entry in [('metadata', meta), ('annotations', {}), ('calibration', calibration), ('channels', {})]:
+            (folder / (name + '.json')).write_text(json.dumps(entry), encoding='utf-8')
+        world_files = ('world_hand.jsonl', 'world-space-config.json', 'ego_world_pose.jsonl',
+                       'ego-world-calibration.json', 'ego_world_orientation.jsonl', 'ego-imu-calibration.json',
+                       'recording-world-anchor.json', 'recording-world.jsonl')
+        for name in world_files:
+            (folder / name).write_text(json.dumps({'fixture': name}) + '\n', encoding='utf-8')
+
+        job = app.import_recording(folder.name)
+        deadline = time.monotonic() + 10
+        while job['status'] == 'running' and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert job['status'] == 'complete', job
+        saved = app.root / 'sessions' / folder.name
+        for name in ('glove.bin', 'glove-reads.csv', *world_files):
+            assert (saved / name).read_bytes() == (folder / name).read_bytes()
+        report = parse_glove_stream(saved)
+        assert report.accepted == 4 and report.frame_size == 593
+        replay = pressure_at(saved, meta['start_mono_ns'], 0)
+        np.testing.assert_array_equal(replay['grid'], decode_frame(WIRE[-593:])['pressure'])
+
+        receiver = dict(app.config, contact_byte_offsets=[100], contact_channel_map=['thumb'])
+        quality = process_session(saved, receiver, infer_pose=False)
+        assert quality['glove_valid_frames'] == 4 and quality['baseline_source'] == 'captured_rest_calibration'
+        with np.load(saved / 'derived/glove_signals.npz', allow_pickle=False) as signals:
+            np.testing.assert_array_equal(signals['byte_offsets'], [6, 465])
+            expected = [glove_analysis_view(raw) for raw, _ in GloveDecoder().feed(WIRE)]
+            np.testing.assert_array_equal(signals['raw_values'], [[r[6], r[465]] for r in expected])
+            assert signals['channel_labels'].size == 0
+            assert signals['channel_map_source'].item() == 'new_glove_unverified'
+    finally:
+        app.devices.close()

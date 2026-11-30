@@ -16,8 +16,8 @@ import time
 import urllib.parse
 
 import av
-from queue import Empty, SimpleQueue
 from pathlib import Path
+from functools import lru_cache
 
 ROOT = Path(__file__).resolve().parents[2]
 _CODE = str(ROOT / 'code')
@@ -29,7 +29,7 @@ if _SCRIPTS not in sys.path:
 
 from visuotactile.protocol import VisioDecoder                            # noqa: E402
 from visuotactile.pipeline import (process_session, build_dataset,        # noqa: E402
-                                   delete_dataset, delete_session, read_json,
+                                   delete_dataset, read_json,
                                    read_jsonl, validate_annotations)
 from visuotactile.storage import session_path, dump_json                  # noqa: E402
 
@@ -41,6 +41,26 @@ CONFIG = ROOT / 'code/ego_capture/capture_config.json'
 ROUTE = '/ego-capture'
 QR_EXO = ROOT / 'data/ego/qr-exo'
 QR_JOB = '二维码时钟对齐'
+# Live head-stereo captures (card 「采集并计算」): detected corners + result per capture, for offline review (2026-11-30).
+HEAD_STEREO_CAPTURES = ROOT / 'tmp/stereo-dedicated/live-captures'
+
+
+@lru_cache(maxsize=12)
+def _world_summary(path, revision, size):
+    data = read_json(path)
+    return dict(worldId=data['worldId'], mode=data['inputs']['mode'],
+                validFrames=data['validFrames'], totalFrames=data['totalFrames'])
+
+
+def world_summary(folder):
+    path = folder/'derived/world-recording.json'
+    if not path.is_file():
+        path = folder/'derived/world-frame.json'
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return _world_summary(path, stat.st_mtime_ns, stat.st_size)
 
 
 def sha256_file(path):
@@ -86,6 +106,15 @@ def _log_origin_rejection(diag):
           + json.dumps(diag, ensure_ascii=False), flush=True)
 
 
+QC_JOB = '整理录制数据（QC）'
+QC_STAGES = ('preview', 'spatial', 'timing')
+_HEAD_STEREO_PROGRESS_LOCK = threading.Lock()
+
+
+class QCCancelled(Exception):
+    pass
+
+
 class Application:
     def __init__(self, config_path=CONFIG, *, port=8793, standalone=False, connect_devices=True):
         self.config_path = Path(config_path).resolve()
@@ -119,15 +148,19 @@ class Application:
         self.job = None
         self.lock = threading.Lock()
         self.world = None
+        self.capture_world = None
         self.depth = None           # DepthRunner, created on first depth API call
         self.tracker = None         # DepthTracker, created on first track API call
         self.event_jobs = None
         self.git_commit = self._git_commit()
-        self.pending_recording_qc = SimpleQueue()
+        self.qc_cancel = None
         self.intake_exo_jobs = {}
         self.devices = StationDevices(self.config)
-        self.devices.on_recording_saved = self.pending_recording_qc.put
-        self.queue_interrupted_alignment()
+        from ego_capture.timing_calibration import Calibration
+        self.timing_calibration = Calibration(self)
+        from ego_capture import qr_display as _qr      # iPad tap sync: taps go to the active recording (2026-12-01)
+        _qr.set_tap_target(lambda: session.path if (session := self.devices.session) else None,
+                           guidance=self.timing_calibration.guidance)
         self.queue_interrupted_exo()
         if connect_devices:
             self.devices.launch()
@@ -153,7 +186,8 @@ class Application:
     def segments(self):
         from workflow_segments import Segments
         if self.standalone:
-            return Segments(registry=self.root / 'sessions', capture_root=self.root)
+            return Segments(viewer=self.root / 'workflow-viewer', project=self.config_base,
+                            registry=self.root / 'sessions', capture_root=self.root, standalone=True)
         return Segments(capture_root=self.root)
 
 
@@ -197,6 +231,267 @@ class Application:
             if self.world is None:
                 self.world = LiveWorld(self)
         return self.world
+
+    def recording_world(self):
+        from ego_capture import exo_station, recording_world
+
+        with self.lock:
+            if self.capture_world is None:
+                self.capture_world = recording_world.RecordingWorld(self, exo_station.square_mm(self))
+            return self.capture_world
+
+    def set_table_square(self, square, *, fixed_settings=None):
+        from ego_capture import exo_station
+
+        with self.devices.lock:
+            if self.devices.session:
+                raise ValueError('请先结束录制，再修改 ChArUco 格长')
+            fixed = self.world_space() if fixed_settings is not None or self.world is not None or (
+                self.root / 'calibration/world-space.json').is_file() else None
+            result = None
+            if fixed_settings is not None:
+                result = fixed.save(dict(fixed_settings, table_square_mm=square))
+            elif fixed is not None:
+                config = fixed.snapshot()['config']
+                if config['table_square_mm'] != square:
+                    fixed.save(dict(config, table_square_mm=square, table_confirmed=False))
+            exo_station.store_square(self, square)
+            if self.capture_world is not None:
+                self.capture_world.set_table_square(square)
+            return result
+
+    def start_world_recording(self, path, data):
+        touch_map_id = data.pop('touch_map_id', None) or None    # live hand card choice; None = latest station version
+        # Live card choice of the head-stereo profile version; None = the headset's latest. Checked before capture.
+        head_stereo_version = self.head_stereo_choice(data.pop('head_stereo_version', None))
+        session_id = self._start_world_recording(path, data)
+        self.capture_bindings(session_id, touch_map_id, head_stereo_version=head_stereo_version)
+        return session_id
+
+    def capture_bindings(self, session_id, touch_map_id=None, *, head_stereo_version=None):
+        """Write the recording's calibration bindings when capture starts (01 delivery only reads them): the glove
+        touch map (chosen in the live hand card, else the latest version of the station 档案), the wrist tag
+        profile in effect now and the head-stereo profile of the headset (chosen version, else its latest).
+        A failure is logged and left for post-processing; capture never stops for it."""
+        from ego_capture import exo_station, glove_touch_maps as gtm, wrist_profiles as wp, timing_profiles
+        out = {}
+        for name, call in (('touchMap', lambda: gtm.capture_binding(session_id, touch_map_id)),
+                           ('wristProfile', lambda: wp.capture_binding(session_id, root=self.root)),
+                           ('headStereoProfile', lambda: self.bind_head_stereo(session_id, head_stereo_version)),
+                           ('boardCarrier', lambda: exo_station.record_board_carrier(self, session_id))):
+            try:
+                out[name] = call()
+            except (OSError, ValueError, KeyError) as error:
+                out[name] = dict(error=str(error))
+                print(f'[capture] {session_id} {name} binding failed: {error}', flush=True)
+        try:
+            profile = timing_profiles.latest(self.root)
+            if profile:
+                out['timingProfile'] = timing_profiles.bind(self.root/'sessions'/session_id, profile, source='capture_start')
+            else:
+                from ego_capture import visuotactile_clock_profiles as pressure, sdk_hand_delay_profiles as sdk
+                out['visuotactileClock'] = pressure.capture_binding(session_id)
+                out['sdkHandDelay'] = sdk.capture_binding(session_id)
+        except (OSError, ValueError, KeyError) as error:
+            out['timingProfile'] = dict(error=str(error))
+            print(f'[capture] {session_id} timing binding failed: {error}', flush=True)
+        return out
+
+    def head_stereo_serial(self):
+        with self.devices.lock:
+            return str((self.devices.identity or {}).get('serial') or '') or None
+
+    def head_stereo_choice(self, value):
+        """The head-stereo profile version chosen for the next recording: None (latest) or a stored version of the
+        connected headset; an unknown version refuses the start (nothing recorded yet)."""
+        if value in (None, '', 'latest'):
+            return None
+        from ego_capture import head_stereo_profiles as hs
+        if isinstance(value, bool) or not str(value).isdigit() or int(value) < 1:
+            raise ValueError('头戴双目标定档版本无效')
+        serial = self.head_stereo_serial()
+        if not serial or int(value) not in hs.versions(serial):
+            raise ValueError(f'头戴 {serial or "未连接"} 没有双目标定档 v{int(value)}')
+        return int(value)
+
+    def bind_head_stereo(self, session_id, version=None):
+        """Capture start: bind the recording to the connected headset's head-stereo profile (chosen version, else
+        latest; {} when the headset has none) and stamp headStereoProfile into the recording metadata."""
+        from ego_capture import head_stereo_profiles as hs
+        serial = self.head_stereo_serial()
+        if not serial:
+            return {}
+        row = hs.capture_binding(session_id, serial, version)
+        if row:
+            stamp = dict(serial=row['serial'], version=row['version'], sha256=row['sha256'], source=row['source'],
+                         boundAt=row['boundAt'])
+            dev = self.devices
+            with dev.lock:
+                session = dev.session
+                if session is not None and session.id == session_id:
+                    session.metadata['headStereoProfile'] = stamp
+                    dump_json(session.path / 'metadata.json', session.metadata)
+        return row
+
+    def head_stereo_state(self):
+        """01 设备与标定 → 头戴双目标定: the connected headset, its profile versions (latest first) and a computed,
+        not yet saved result."""
+        from ego_capture import exo_station, head_stereo_calibration as hc, head_stereo_profiles as hs
+        serial = self.head_stereo_serial()
+        out = dict(serial=serial, latest=None, versions=[], pending=None, error=None)
+        try:
+            out['squareMm'] = exo_station.square_mm(self)
+        except (OSError, ValueError):
+            out['squareMm'] = None
+        pending = getattr(self, '_head_stereo_pending', None)
+        if pending:
+            out['pending'] = dict(hc.summary(pending['body']), token=pending['token'], captureDir=pending.get('captureDir'))
+        if not serial:
+            # 00 list (2026-12-01): with the headset unplugged, still list the profiles of the only stored headset
+            stored = [p.name for p in hs.store().iterdir() if p.is_dir() and (p / 'latest.json').is_file()] \
+                if hs.store().is_dir() else []
+            if len(stored) == 1:
+                out['listSerial'] = stored[0]
+                try:
+                    out['versions'] = [hc.summary(hs.load(stored[0], v)) for v in reversed(hs.versions(stored[0]))]
+                    out['latest'] = hc.summary(hs.latest(stored[0]))
+                except (OSError, ValueError, KeyError) as error:
+                    out['error'] = str(error)
+        if serial:
+            try:
+                for version in reversed(hs.versions(serial)):
+                    try:
+                        out['versions'].append(hc.summary(hs.load(serial, version)))
+                    except (OSError, ValueError) as error:
+                        out['versions'].append(dict(version=version, error=str(error)))
+                out['latest'] = hc.summary(hs.latest(serial))
+            except (OSError, ValueError, KeyError) as error:
+                out['error'] = str(error)
+            with self.devices.lock:
+                transforms = dict(self.devices.transforms or {})
+            reported = [t for t in transforms.values() if isinstance(t, dict)
+                        and {t.get('parent_frame_id'), t.get('child_frame_id')} == {'cam0', 'cam1'}]
+            if len(reported) == 1 and len(reported[0].get('translation') or []) == 3:
+                out['deviceBaselineMm'] = round(1000 * math.sqrt(sum(float(v) ** 2 for v in reported[0]['translation'])), 3)
+                latest = hs.latest(serial) if out.get('latest') else None
+                if latest and len(reported[0].get('rotation') or []) == 4:
+                    # the stored rig against the device-reported one (parent cam0 <- child cam1, xyzw): the correction
+                    # the card shows (pitch about cam0 x, yaw y, roll z; baseline)
+                    import numpy as np
+                    from scipy.spatial.transform import Rotation
+                    device = np.eye(4)
+                    device[:3, :3] = Rotation.from_quat(reported[0]['rotation']).as_matrix()
+                    device[:3, 3] = reported[0]['translation']
+                    device_r = np.linalg.inv(device)[:3, :3]           # T_cam1_from_cam0
+                    delta = Rotation.from_matrix(np.asarray(latest['T_cam1_from_cam0']['rotation'], float) @ device_r.T)
+                    pitch, yaw, roll = (round(float(v), 3) for v in np.degrees(delta.as_rotvec()))
+                    out['latestVsDevice'] = dict(pitchDeg=pitch, yawDeg=yaw, rollDeg=roll,
+                                                 baselineMm=round(latest['baselineMm'] - out['deviceBaselineMm'], 3))
+        return out
+
+    def head_stereo_compute(self, data):
+        """Compute a head-stereo calibration (kept in memory until saved): live board frames of the connected
+        headset for `seconds`, or offline from a saved recording (`recording_id` + optional `window` [start, end] s)."""
+        from ego_capture import exo_station, head_stereo_calibration as hc, head_stereo_profiles as hs
+        keep = data.get('keep_device_intrinsics') is True
+        square = data.get('square_mm')
+        square = exo_station.validate_square(square) if square is not None else exo_station.square_mm(self)
+        lock = self.__dict__.setdefault('_head_stereo_lock', threading.Lock())
+        if not lock.acquire(blocking=False):
+            raise ValueError('头戴双目标定正在计算，请稍候')
+        try:
+            recording = data.get('recording_id')
+            capture_dir = None
+            if recording:
+                window = data.get('window')
+                if window is not None:
+                    if (not isinstance(window, list) or len(window) != 2
+                            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in window)
+                            or not 0 <= window[0] < window[1]):
+                        raise ValueError('时间段需要 [开始秒, 结束秒]')
+                    window = (float(window[0]), float(window[1]))
+                body = hc.from_session(self.closed_session_path(str(recording)), window=window, square_mm=square,
+                                       keep_device_intrinsics=keep)
+            else:
+                if not self.connect_devices:
+                    raise ValueError('当前为离线整理模式；请选择录制和时间段')
+                # 2026-11-30: no duration from the card; the capture runs until the coverage goals are met
+                # (head_stereo_progress), the user ends it, or the safety limit.
+                import numpy as np
+                from ego_capture import head_stereo_progress as hsp
+                seconds = hsp.SAFETY_S
+                hc.from_live.last_capture_dir = None
+                progress = self.head_stereo_progress()
+                progress.start(square, seconds)
+                detector = hc.make_detector(square)
+                try:
+                    with self.devices.lock:
+                        cam0 = hc.device_intrinsics(self.devices.calibration)['cam0']
+                    intrinsics = (np.asarray(cam0['K'], float).reshape(3, 3), np.asarray(cam0['D'], float))
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    intrinsics = None                               # tilt goals then stay open; the user can end it
+                update = progress.callback(lambda gray: hc.detect(gray, square, detector), hc.object_points(square),
+                                           intrinsics)
+
+                def collect(devices, duration):
+                    result = hc.collect_live(devices, duration, progress=update, stop=progress.should_stop,
+                                             max_pairs=hsp.MAX_KEPT)
+                    snap = progress.snapshot()
+                    reason = ('goals' if snap.get('goalsMet') else 'user' if progress.stop_requested else 'limit')
+                    progress.set('computing', stopReason=reason)
+                    return result
+                try:
+                    body = hc.from_live(self.devices, seconds=float(seconds), square_mm=square,
+                                        keep_device_intrinsics=keep, capture_root=HEAD_STEREO_CAPTURES, collect=collect)
+                except Exception as error:
+                    progress.set('failed', message=str(error))
+                    raise
+                finally:
+                    capture_dir = getattr(hc.from_live, 'last_capture_dir', None)
+                progress.set('done', captureDir=str(capture_dir) if capture_dir else None)
+                if capture_dir and (Path(capture_dir) / 'result.json').is_file():
+                    result_doc = read_json(Path(capture_dir) / 'result.json')
+                    result_doc['coverage'] = progress.summary()             # coverage summary next to the result
+                    (Path(capture_dir) / 'result.json').write_text(json.dumps(result_doc, ensure_ascii=False),
+                                                                 encoding='utf-8')
+        finally:
+            lock.release()
+        # the corners / result of a live capture are kept for offline review (tmp, never a profile)
+        self._head_stereo_pending = dict(body=body, token=hs.canonical_sha256(body),
+                                         captureDir=str(capture_dir) if capture_dir else None)
+        return self.head_stereo_state()
+
+    def head_stereo_progress(self):
+        """The live card capture's progress (ego_capture.head_stereo_progress; display only)."""
+        from ego_capture.head_stereo_progress import Progress
+        with _HEAD_STEREO_PROGRESS_LOCK:          # module lock: also for Application objects built without __init__
+            return self.__dict__.setdefault('_head_stereo_progress', Progress())
+
+    def head_stereo_save(self, data):
+        """Store the computed result as a new immutable version (latest moves to it). Binds no recording."""
+        from ego_capture import head_stereo_calibration as hc, head_stereo_profiles as hs
+        pending = getattr(self, '_head_stereo_pending', None)
+        if not pending or data.get('token') != pending['token']:
+            raise ValueError('没有待保存的标定结果，或结果已变化；请重新计算')
+        stored = hs.save(pending['body'])
+        self._head_stereo_pending = None
+        return dict(self.head_stereo_state(), saved=hc.summary(stored))
+
+    def _start_world_recording(self, path, data):
+        world = data.pop('recording_world', None) or {}
+        tracker = self.recording_world()
+        dev = self.devices
+        with dev.lock:
+            config = tracker.configure(world, starting=True)
+            if path == '/api/record/quick':
+                return dev.start_quick_recording(
+                    data.get('name', ''), contact_calibration=data.get('contact_calibration', False),
+                    recording_world=config)
+            data['recording_world'] = config
+            unlimited = path == '/api/record/start-unlimited'
+            if unlimited:
+                data['capture_mode'] = 'manual_unlimited'
+            return dev.start_recording(data, enforce_recording_limits=not unlimited)
 
     def handpose_module(self):
         """The camera-frame hand-pose pipeline (transform convention + three views)."""
@@ -421,6 +716,114 @@ class Application:
             raise ValueError('找不到所选录制的复查图像')
         return archive / 'derived' / relative
 
+    def touch_layout_recordings(self):
+        """Recording ids a touch layout may be saved for: the station's recorded sessions."""
+        return [meta.parent.name for meta in sorted((self.root / 'sessions').glob('*/metadata.json'), reverse=True)]
+
+    def segment_names(self, recording_id):
+        """'normal-1..10, miss-1..10' style summary of a recording's registered segment names (or None)."""
+        import re as _re
+        try:
+            registry = Path(self.segments().registry) / recording_id / 'segments.json'
+            rows = read_json(registry).get('segments') or []
+        except (OSError, ValueError, AttributeError, TypeError):
+            return None
+        groups = {}
+        for row in rows:
+            if row.get('deleted') or row.get('recorded_status') != 'recorded':
+                continue
+            match = _re.fullmatch(r'(.*?)[-_]?(\d+)', str(row.get('id')))
+            key, number = (match.group(1), int(match.group(2))) if match else (str(row.get('id')), None)
+            groups.setdefault(key, []).append(number)
+        parts = []
+        for key, numbers in groups.items():
+            nums = sorted(n for n in numbers if n is not None)
+            parts.append(f'{key}-{nums[0]}..{nums[-1]}' if len(nums) > 1 else f'{key}-{nums[0]}' if nums else key)
+        return '、'.join(parts) or None
+
+    def wrist_archive(self):
+        """标定档案 page state: profiles, explicit bindings and, per station recording, the profile it uses."""
+        from ego_capture import wrist_profiles as archive
+        known = archive.profiles(self.root)
+        hidden = archive.hidden_profiles(self.root)
+        rows = []
+        for key, entry in known.items():
+            body = entry['profile']
+            hand, hand_problem = archive.profile_hand(body)    # top-level hand, or read from markers[].side (older profiles)
+            rows.append(dict(id=key, version=body['version'], status=body['status'], label=body.get('label'), hidden=key in hidden,
+                             hand=hand, handProblem=hand_problem,
+                             source=body.get('source'), effectiveFrom=body.get('effectiveFrom'),
+                             recordingIds=body.get('recordingIds'), sha256=entry['sha256'],
+                             canActivate=archive.can_activate(body),
+                             error=(body.get('provenance') or {}).get('errorOnNewDelivery'), notes=body.get('notes'),
+                             markers=[dict(idx=m['idx'], sizeMm=m['sizeMm'], side=m.get('side', 'left'),
+                                           translationMm=[round(v * 1000, 2) for v in m['wrist_from_marker']['translationM']])
+                                      for m in body['markers']]))
+        rows.sort(key=lambda r: (r['effectiveFrom'] is None, r['effectiveFrom'] or '', r['id']))
+        recordings = []
+        for meta in sorted((self.root / 'sessions').glob('*/metadata.json'), reverse=True):
+            folder = meta.parent
+            try:
+                active = archive.resolve(folder, self.root)
+            except (OSError, ValueError, KeyError) as error:
+                active, problem = None, str(error)
+            else:
+                problem = None
+            aligned = stale = 0
+            for path in (folder / 'derived/world-segments').glob('seg-*.json'):
+                try:
+                    used = (read_json(path).get('inputs') or {}).get('wristTagProfile') or {}
+                except (OSError, ValueError):
+                    continue
+                aligned += 1
+                stale += bool(active) and used.get('sha256') != active['sha256']
+            try:
+                name = read_json(meta).get('name')
+            except (OSError, ValueError):
+                name = None
+            recordings.append(dict(id=folder.name, name=name, segments=self.segment_names(folder.name),
+                                   recordedAt=getattr(archive.recorded_at(folder), 'isoformat', lambda: None)(),
+                                   profileId=active and active['activeProfileId'], binding=active and active['binding'],
+                                   alignedSegments=aligned, segmentsNotOnProfile=stale, problem=problem))
+        # Recordings bound explicitly but kept elsewhere (e.g. the imported 20261020 recording) are listed too.
+        listed = {r['id'] for r in recordings}
+        for rid, row in archive.bindings(self.root)['recordings'].items():
+            if rid not in listed:
+                recordings.append(dict(id=rid, name=None, segments=self.segment_names(rid), recordedAt=None,
+                                       profileId=row.get('profileId'),
+                                       binding=dict(kind='explicit', reason=row.get('reason'), boundAt=row.get('boundAt')),
+                                       alignedSegments=None, segmentsNotOnProfile=0, problem=None, external=True))
+        used = {}
+        for r in recordings:
+            if r.get('profileId'):
+                used.setdefault(r['profileId'], []).append(dict(id=r['id'], name=r.get('name'), segments=r.get('segments'),
+                                                                 kind=(r.get('binding') or {}).get('kind')))
+        for row in rows:
+            row['usedBy'] = used.get(row['id'], [])
+        current = archive.current(self.root)
+        return dict(profiles=rows, activeProfileId=current and current['activeProfileId'],
+                    bindings=archive.bindings(self.root)['recordings'], recordings=recordings,
+                    store=str(archive.store(self.root)))
+
+    @staticmethod
+    def replay_touch_signal(folder):
+        path = folder / 'derived/glove_signals.npz'
+        if not path.is_file():
+            return []
+        import numpy as np
+        with np.load(path, allow_pickle=False) as data:
+            times, scores = data['time_s'], data['score']
+            stride = max(1, (len(times) + 1499) // 1500)
+            samples = []
+            for start in range(0, len(times), stride):
+                section = scores[start:start+stride]
+                valid = np.flatnonzero(np.isfinite(section))
+                if len(valid):
+                    index = start + int(valid[np.argmax(section[valid])])
+                    if np.isfinite(times[index]):
+                        samples.append((float(times[index]), float(scores[index])))
+            return samples
+
     def list_sessions(self):
         rows = []
         for p in sorted((self.root / 'sessions').glob('*/metadata.json'), reverse=True):
@@ -428,9 +831,14 @@ class Application:
                 x = read_json(p)
                 q = p.parent / 'derived/quality.json'
                 x['processed'] = q.exists()
+                x['qc_job'] = self.quality_job(p.parent)
                 x['reviewed'] = read_json(p.parent / 'annotations.json').get('reviewed', False)
                 if q.exists():
                     x['quality'] = read_json(q)
+                else:
+                    preview = p.parent / 'derived/capture-preview.json'
+                    if preview.is_file():
+                        x['preview_quality'] = read_json(preview)
                 auto = self.automatic_alignment(p.parent)
                 if auto:
                     x['qr_alignment'] = {key: auto[key] for key in
@@ -438,10 +846,26 @@ class Application:
                 rows.append(x)
             except (ValueError, OSError):
                 continue
+        # Imported recordings (e.g. TouchScale) come from the same registry as the 01 source
+        # picker; they are listed read-only and never enter intake or QC.
+        if not self.standalone:
+            listed = {row.get('session_id') for row in rows}
+            try:
+                registered = self.segments().recordings()
+            except (OSError, ValueError, KeyError):
+                registered = []
+            for item in registered:
+                if item['recordingId'] in listed or item['origin'] in ('capture', 'ego_raw'):
+                    continue
+                rows.append(dict(session_id=item['recordingId'], name=item['label'], object_id=item['objectId'],
+                                 duration_s=item['durationS'], status='closed', origin=item['origin'],
+                                 readonly=True, processed=False, segmentCount=item['segmentCount'],
+                                 workflowSegments=item['segments']))
         return rows
 
     def import_source(self, session_id):
         from workflow_segments import identifier
+        from ego_capture import timing_profiles
 
         session_id = identifier(session_id)
         inbox = self.inbox
@@ -456,7 +880,10 @@ class Application:
                     'camera.bin', 'glove.bin', 'camera-reads.csv', 'glove-reads.csv')
         optional = ('camera.mcap', 'device.json', 'events.jsonl',
                     'guided-capture.json', 'hand_pose.jsonl', 'openxr_skeleton.jsonl', 'manual-events.json',
-                    'segments.json', 'contact-calibration-review.json')
+                    'segments.json', 'contact-calibration-review.json',
+                    'world_hand.jsonl', 'world-space-config.json', 'ego_world_pose.jsonl',
+                    'ego-world-calibration.json', 'ego_world_orientation.jsonl', 'ego-imu-calibration.json',
+                    'recording-world-anchor.json', 'recording-world.jsonl', timing_profiles.FILE)
         files = []
         for name in required + optional:
             file = source / name
@@ -467,6 +894,8 @@ class Application:
             if name in required and name != 'glove.bin' and file.stat().st_size == 0:
                 raise ValueError(f'会话文件为空 {name}')
             files.append(file)
+        if (source / timing_profiles.FILE).is_file():
+            timing_profiles.read_binding(source)
         meta = read_json(source / 'metadata.json')
         if not isinstance(meta, dict):
             raise ValueError('录制元数据格式无效')
@@ -582,8 +1011,8 @@ class Application:
                     after = file.stat()
                     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns) or target.stat().st_size != before.st_size:
                         raise ValueError('导入时原始文件已变化，请确认复制完成后重试')
+                # Keep the originals byte-identical; 03 starts QC after intake.
                 staging.rename(sessions / session_id)
-            self.pending_recording_qc.put(session_id)
             return dict(session_id=session_id)
 
         self.import_source(session_id)
@@ -608,7 +1037,418 @@ class Application:
         return dict(session_id=session_id, sha256=hashlib.sha256(raw).hexdigest(),
                     camera_reported=bool(setup.get('reported')),
                     touch_baseline=setup.get('touch_baseline') is not None,
-                    stereo_independently_verified=setup.get('independently_verified') is True)
+                    stereo_independently_verified=setup.get('independently_verified') is True,
+                    head_stereo=self.recorded_head_stereo(session_id),
+                    board_height=self.recorded_board_height(folder))
+
+    def set_board_height(self, session_id, value):
+        """QC card: the recording's board-face height above the table (mm), into derived/world-settings.json
+        (worldAnchor.boardAboveTableMm, or boardAboveTable before the world anchor is fixed). Computes nothing; the
+        next 重新整理 rewrites the deliveries whose boardAboveTableM differs (workflow_alignment.delivery_stale)."""
+        from ego_capture.exo_station import validate_board_height
+        from workflow_capture_inputs import publish_json
+        value = validate_board_height(value)
+        session = self.closed_session_path(session_id)
+        path = session / 'derived/world-settings.json'
+        with self.lock:
+            settings = read_json(path) if path.is_file() else {}
+            row = dict(boardAboveTableMm=value, boardAboveTableSource='user_declared')
+            if settings.get('worldAnchor'):
+                anchor = {k: v for k, v in settings['worldAnchor'].items() if k != 'boardAboveTableNote'}
+                settings['worldAnchor'] = dict(anchor, **row)
+            else:
+                settings['boardAboveTable'] = row
+            path.parent.mkdir(parents=True, exist_ok=True)
+            publish_json(path, settings)
+        return self.recorded_board_height(session)
+
+    # ---- 00 「视触对时标定」 (2026-12-01): taps on the iPad board during a short calibration recording -> profile ----
+    VC_DEVICE = 'station'
+
+    def visuotactile_clock_state(self):
+        from ego_capture import visuotactile_clock_profiles as vcp
+        rows = []
+        for device in vcp.devices():
+            for version in vcp.versions(device):
+                try:
+                    b = vcp.load(device, version)
+                except (OSError, ValueError):
+                    continue
+                rows.append(dict({k: b.get(k) for k in ('device', 'version', 'createdAt', 'offsetMs', 'gloveLagMs', 'rmsMs',
+                                                        'taps', 'calibrationRecording', 'sha256', 'reason', 'sourceDetail')},
+                                 origin=vcp.origin(b)))
+        current = {}
+        for device in vcp.devices():
+            try:
+                head = vcp.latest(device)
+            except (OSError, ValueError):
+                head = None
+            if head:
+                current[device] = head['version']
+        for row in rows:
+            row['current'] = current.get(row['device']) == row['version']
+        cur = next((r for r in rows if r['current']), None)
+        pending = getattr(self, '_vc_pending', None)
+        return dict(profiles=rows, latest=cur or (rows[-1] if rows else None), current=cur, sdk=self.sdk_delay_state(),
+                    pending={k: v for k, v in pending.items() if k != 'body'} if pending else None,
+                    rule=dict(minTaps=__import__('ego_capture.tap_sync', fromlist=['MIN_TAPS']).MIN_TAPS,
+                              maxRmsMs=__import__('ego_capture.tap_sync', fromlist=['MAX_RMS_MS']).MAX_RMS_MS))
+
+    def visuotactile_clock_compute(self, recording_id):
+        """Fit the taps of a (closed) calibration recording; keeps the result as the card's pending profile."""
+        import statistics
+        from ego_capture import tap_sync, visuotactile_clock_profiles as vcp
+        session = self.closed_session_path(recording_id)
+        fit = tap_sync.session_fit(session)
+        if fit.get('state') != 'confirmed':
+            self._vc_pending = None
+            return dict(self.visuotactile_clock_state(), fit=fit, saved=None)
+        rtts = [r['rttMs'] for r in tap_sync.read_taps(session, int(read_json(session / 'metadata.json')['start_mono_ns']))
+                if isinstance(r.get('rttMs'), (int, float))]
+        with self.devices.lock:
+            identity = dict(self.devices.identity or {})
+        body = dict(device=self.VC_DEVICE, offsetMs=fit['offsetMs'], gloveLagMs=fit['gloveLagMs'], rmsMs=fit['rmsMs'],
+                    taps=dict(total=fit['total'], accepted=fit['accepted']), ipadTouchLatencyMs=fit['ipadTouchLatencyMs'],
+                    ipadTouchLatency=fit['ipadTouchLatency'],
+                    rttMs=dict(median=round(statistics.median(rtts), 2), max=round(max(rtts), 2)) if rtts else None,
+                    calibrationRecording=session.name, identity=dict(camera=identity),
+                    sourceDetail='00 视触对时标定: iPad 板点按 vs 手套受力起点 (tap_sync.fit)')
+        vcp.validate(body)
+        token = vcp.canonical_sha256(body)
+        self._vc_pending = dict(token=token, recordingId=session.name, offsetMs=body['offsetMs'], rmsMs=body['rmsMs'],
+                                taps=body['taps'], body=body)
+        return dict(self.visuotactile_clock_state(), fit=fit, saved=None)
+
+    def visuotactile_clock_save(self, token):
+        from ego_capture import visuotactile_clock_profiles as vcp
+        pending = getattr(self, '_vc_pending', None)
+        if not pending or pending['token'] != token:
+            raise ValueError('没有可保存的对时结果（请先计算，或结果已变化）')
+        stored = vcp.save(pending['body'])
+        self._vc_pending = None
+        return dict(self.visuotactile_clock_state(), saved={k: stored[k] for k in ('device', 'version', 'sha256', 'offsetMs')})
+
+    # 00 card lists (2026-12-01, user: 「00 能够完成这两个的值的调整」): 设为当前 / 手动填写 / 查看详情 for both values
+    @staticmethod
+    def _ms(value, low, high, what):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            raise ValueError(f'{what}需在 {low}..{high} ms')
+        return round(float(value), 3)
+
+    @staticmethod
+    def _version(value):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError('版本号无效')
+        return value
+
+    def visuotactile_clock_set_current(self, data):
+        from ego_capture import visuotactile_clock_profiles as vcp
+        vcp.set_latest(data.get('device') or self.VC_DEVICE, self._version(data.get('version')))
+        return self.visuotactile_clock_state()
+
+    def visuotactile_clock_manual(self, data):
+        from ego_capture import visuotactile_clock_profiles as vcp
+        reason = str(data.get('reason') or '').strip()
+        offset = self._ms(data.get('offsetMs'), -1000, 1000, '视触时间差')
+        body = dict(device=self.VC_DEVICE, origin='manual', offsetMs=offset, gloveLagMs=-offset,
+                    rmsMs=self._ms(data.get('sigmaMs', 0), 0, 1000, '误差'), reason=reason[:300],
+                    sourceDetail='00 视触对时标定：手动填写')
+        stored = vcp.save(body)
+        return dict(self.visuotactile_clock_state(), saved={k: stored[k] for k in ('device', 'version', 'sha256', 'offsetMs')})
+
+    def visuotactile_clock_profile(self, kind, version, device=None):
+        """查看详情: the stored profile, plus the per-tap residuals of its calibration recording when it is a tap profile."""
+        version = int(version)
+        if kind == 'sdk':
+            from ego_capture import sdk_hand_delay_profiles as sdp
+            return dict(kind='sdk', profile=sdp.load(device or sdp.DEVICE, version))
+        from ego_capture import tap_sync, visuotactile_clock_profiles as vcp
+        body = vcp.load(device or self.VC_DEVICE, version)
+        out = dict(kind='vc', profile=body, origin=vcp.origin(body), fit=None)
+        rec = body.get('calibrationRecording')
+        if out['origin'] == 'tap' and rec:
+            try:
+                out['fit'] = tap_sync.session_fit(self.closed_session_path(rec))
+            except (OSError, ValueError, KeyError) as error:
+                out['fitError'] = str(error)
+        return out
+
+    def sdk_delay_state(self):
+        from ego_capture import glove_clock, sdk_hand_delay_profiles as sdp
+        rows = []
+        for version in sdp.versions():
+            try:
+                b = sdp.load(sdp.DEVICE, version)
+            except (OSError, ValueError):
+                continue
+            row = {k: b.get(k) for k in ('device', 'version', 'createdAt', 'offsetMs', 'sigmaMs', 'origin', 'state',
+                                         'reason', 'confirmsVersion', 'sha256')}
+            row.update(windows=(b.get('measurement') or {}).get('windows'),
+                       recording=(b.get('measurement') or {}).get('recording'))
+            rows.append(row)
+        try:
+            head = sdp.latest()
+        except (OSError, ValueError):
+            head = None
+        for row in rows:
+            row['current'] = bool(head) and head['version'] == row['version']
+        try:
+            station = (glove_clock.station_default() or {}).get('sdkHandShape')
+        except (OSError, ValueError):
+            station = None
+        pending = getattr(self, '_sdk_pending', None)
+        return dict(profiles=rows, current=next((r for r in rows if r['current']), None),
+                    station=dict(offsetMs=station.get('offsetMs'), sigmaMs=station.get('sigmaMs'),
+                                 validated=bool(station.get('validated')), note=station.get('sigmaNote'))
+                    if station else None,
+                    pending={k: v for k, v in pending.items() if k != 'body'} if pending else None,
+                    rule=dict(minWindows=sdp.MIN_WINDOWS, maxMadSigmaMs=sdp.MAX_MAD_SIGMA_MS))
+
+    def sdk_delay_measure(self, recording_id):
+        from ego_capture import sdk_hand_delay_profiles as sdp
+        session = self.closed_session_path(recording_id)
+        fit = sdp.measure(session)
+        self._sdk_pending = None
+        if fit.get('state') == 'measured':
+            body = dict(device=sdp.DEVICE, offsetMs=fit['offsetMs'], sigmaMs=fit['sigmaMs'], basis=sdp.BASIS,
+                        origin='measured', state='pending', reason='00 测量：' + session.name,
+                        measurement={k: fit[k] for k in ('recording', 'windows', 'medianLagMs', 'madSigmaMs', 'semMs',
+                                                          'lagsMs', 'method')})
+            sdp.validate(body)
+            self._sdk_pending = dict(token=sdp.canonical_sha256(body), recordingId=session.name,
+                                     offsetMs=body['offsetMs'], sigmaMs=body['sigmaMs'], windows=fit['windows'], body=body)
+        return dict(self.visuotactile_clock_state(), sdkFit=fit)
+
+    def sdk_delay_save(self, token):
+        from ego_capture import sdk_hand_delay_profiles as sdp
+        pending = getattr(self, '_sdk_pending', None)
+        if not pending or pending['token'] != token:
+            raise ValueError('没有可保存的 SDK 手形延迟结果（请先测量，或结果已变化）')
+        stored = sdp.save(pending['body'])
+        self._sdk_pending = None
+        return dict(self.visuotactile_clock_state(), saved=dict(kind='sdk', version=stored['version'], offsetMs=stored['offsetMs']))
+
+    def sdk_delay_manual(self, data):
+        """手动填写 (state pending), or 导入工位值 (data.importStation: the glove-clock-station.json value, pending)."""
+        from ego_capture import glove_clock, sdk_hand_delay_profiles as sdp
+        reason = str(data.get('reason') or '').strip()
+        if data.get('importStation'):
+            station = (glove_clock.station_default() or {}).get('sdkHandShape')
+            if not station:
+                raise ValueError('工位文件里没有 SDK 手形延迟')
+            body = dict(device=sdp.DEVICE, offsetMs=float(station['offsetMs']), sigmaMs=station.get('sigmaMs'),
+                        basis=sdp.BASIS, origin='imported', state='pending',
+                        reason=reason or '导入工位值 glove-clock-station.json',
+                        measurement=dict(pooled=station.get('pooled'), perRecording=station.get('perRecording'),
+                                         reference=station.get('reference')))
+        else:
+            body = dict(device=sdp.DEVICE, offsetMs=self._ms(data.get('offsetMs'), -500, 500, 'SDK 手形延迟'),
+                        sigmaMs=self._ms(data.get('sigmaMs', 0), 0, 500, '误差'), basis=sdp.BASIS, origin='manual',
+                        state='pending', reason=reason[:300])
+        stored = sdp.save(body)
+        return dict(self.visuotactile_clock_state(), saved=dict(kind='sdk', version=stored['version'], offsetMs=stored['offsetMs']))
+
+    def sdk_delay_set_current(self, data):
+        from ego_capture import sdk_hand_delay_profiles as sdp
+        sdp.set_latest(sdp.DEVICE, self._version(data.get('version')))
+        return self.visuotactile_clock_state()
+
+    def sdk_delay_confirm(self, data):
+        from ego_capture import sdk_hand_delay_profiles as sdp
+        stored = sdp.confirm(sdp.DEVICE, self._version(data.get('version')), reason=data.get('reason'))
+        return dict(self.visuotactile_clock_state(), saved=dict(kind='sdk', version=stored['version'], offsetMs=stored['offsetMs']))
+
+    def head_stereo_set_current(self, data):
+        from ego_capture import head_stereo_profiles as hs
+        serial = self.head_stereo_serial() or data.get('serial')
+        if not serial:
+            raise ValueError('头戴未连接')
+        hs.set_latest(serial, self._version(data.get('version')))
+        return self.head_stereo_state()
+
+    # ---- QC card 「可修改参数」 (2026-12-01): a draft of per-recording settings, applied together, then 重新整理 ----
+    def editable_parameters(self, session):
+        """Current values the QC card lets the user change (per recording), with where each comes from."""
+        session = Path(session)
+        path = session / 'derived/world-settings.json'
+        settings = read_json(path) if path.is_file() else {}
+        anchor = settings.get('worldAnchor') or {}
+        meta = read_json(session / 'metadata.json')
+        square = anchor.get('squareMm') or (meta.get('recording_world') or {}).get('square_mm') or meta.get('square_mm')
+        board = self.recorded_board_height(session)
+        model = self.time_model_summary(session)
+        from ego_capture import timing_profiles
+        binding = timing_profiles.read_binding(session)
+        versions = timing_profiles.versions(self.root)
+        version = binding['profile']['version'] if binding else None
+        local = version in versions and timing_profiles.load(self.root, version)['sha256'] == binding['profile']['sha256']
+        return dict(timingProfiles=versions, timingProfile=version, timingProfileLocal=local,
+                    squareMm=square, squareSource=(anchor.get('squareSource') or {}).get('kind') if isinstance(anchor.get('squareSource'), dict)
+                    else anchor.get('squareSource') or ('recording_world_anchor' if anchor.get('squareMm') else 'recording_metadata'),
+                    squareEditable=bool(anchor.get('worldId')),
+                    boardAboveTableMm=board.get('mm'), boardSource=board.get('source'),
+                    timeModel=model, headStereo=self.recorded_head_stereo(session.name),
+                    tapProfileVersions=__import__('ego_capture.visuotactile_clock_profiles', fromlist=['versions']).versions(self.VC_DEVICE))
+
+    def apply_parameters(self, session_id, changes, *, by='01 QC 卡'):
+        """Write the confirmed draft (backed up first) and start 重新整理 for that recording. changes: any of squareMm,
+        boardAboveTableMm, acceptPostHoc. QC then rewrites only the deliveries whose world / board / time model changed."""
+        import datetime
+        import shutil
+        from ego_capture import time_model, timing_profiles
+        from ego_capture.exo_station import validate_board_height, validate_square
+        from workflow_capture_inputs import publish_json
+        allowed = {'squareMm', 'boardAboveTableMm', 'acceptPostHoc', 'overrideMs', 'tapProfileVersion', 'timingProfileVersion', 'useRecordingTaps'}
+        if not isinstance(changes, dict) or not changes or set(changes) - allowed:
+            raise ValueError('没有可应用的修改')
+        if 'overrideMs' in changes and changes['overrideMs'] is not None and (
+                isinstance(changes['overrideMs'], bool) or not isinstance(changes['overrideMs'], (int, float))
+                or not -1000 <= changes['overrideMs'] <= 1000):
+            raise ValueError('手动视触时间差需在 -1000..1000 ms')
+        if 'useRecordingTaps' in changes and not isinstance(changes['useRecordingTaps'], bool):
+            raise ValueError('是否采用本录制点按需要是 是/否')
+        if 'tapProfileVersion' in changes:
+            from ego_capture import visuotactile_clock_profiles as vcp
+            if changes['tapProfileVersion'] not in vcp.versions(self.VC_DEVICE):
+                raise ValueError('没有这个版本的视触对时标定')
+        combined = None
+        if 'timingProfileVersion' in changes:
+            if 'tapProfileVersion' in changes:
+                raise ValueError('请选择一份对时档案')
+            combined = timing_profiles.load(self.root, changes['timingProfileVersion'])
+        # every value is checked before anything (backup included) is written
+        if 'squareMm' in changes:
+            validate_square(changes['squareMm'])
+        if 'boardAboveTableMm' in changes:
+            validate_board_height(changes['boardAboveTableMm'])
+        if 'acceptPostHoc' in changes and not isinstance(changes['acceptPostHoc'], bool):
+            raise ValueError('是否接受事后时间差需要是 是/否')
+        session = self.closed_session_path(session_id)
+        with self.lock:
+            if self.job and self.job.get('status') == 'running':
+                raise ValueError('已有处理任务正在运行，完成后再应用修改')
+            if self.devices.session:
+                raise ValueError('请先停止录制，再处理数据')
+        status = self.intake_status(session)        # the same preconditions as 重新整理, checked before anything is written
+        if status['needs_review']:
+            raise ValueError('请在 02 导入与复核确认或跳过任务前后对帧')
+        if status['exo_pending']:
+            raise ValueError('EXO 正在扫描，完成后再应用修改')
+        settings_path = session / 'derived/world-settings.json'
+        stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+        backup = session / 'derived' / f'parameter-backup-{stamp}'
+        backup.mkdir(parents=True, exist_ok=True)
+        from ego_capture import visuotactile_clock_profiles as vcp
+        if (vcp.store() / 'bindings.json').is_file():
+            shutil.copy2(vcp.store() / 'bindings.json', backup / 'visuotactile-clock-bindings.json')
+        for name in ('derived/world-settings.json', time_model.CHOICE_FILE, timing_profiles.FILE):
+            if (session / name).is_file():
+                shutil.copy2(session / name, backup / Path(name).name)
+        applied = {}
+        with self.lock:
+            settings = read_json(settings_path) if settings_path.is_file() else {}
+            anchor = dict(settings.get('worldAnchor') or {})
+            if 'squareMm' in changes:
+                if not anchor.get('worldId'):
+                    raise ValueError('这条录制还没有固定的桌面世界系，请先整理一次再修改格长')
+                anchor['squareMm'] = validate_square(changes['squareMm'])
+                anchor['squareSource'] = dict(kind='user_declared', valueMm=anchor['squareMm'], by=by,
+                                              at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'))
+                applied['squareMm'] = anchor['squareMm']
+            if 'boardAboveTableMm' in changes:
+                value = validate_board_height(changes['boardAboveTableMm'])
+                row = dict(boardAboveTableMm=value, boardAboveTableSource='user_declared')
+                if anchor.get('worldId'):
+                    anchor = {k: v for k, v in anchor.items() if k != 'boardAboveTableNote'}
+                    anchor.update(row)
+                else:
+                    settings['boardAboveTable'] = row
+                applied['boardAboveTableMm'] = value
+            if anchor:
+                settings['worldAnchor'] = anchor
+            if {'squareMm', 'boardAboveTableMm'} & set(applied):
+                settings_path.parent.mkdir(parents=True, exist_ok=True)
+                publish_json(settings_path, settings)
+        if {'acceptPostHoc', 'overrideMs', 'useRecordingTaps'} & set(changes):
+            kwargs = {}
+            if 'overrideMs' in changes:
+                kwargs['override_ms'] = changes['overrideMs']
+            time_model.set_choice(session, changes.get('acceptPostHoc'), by=by,
+                                  use_recording_taps=changes.get('useRecordingTaps'), **kwargs)
+            applied.update({k: changes[k] for k in ('acceptPostHoc', 'overrideMs', 'useRecordingTaps') if k in changes})
+        if 'tapProfileVersion' in changes:
+            vcp.bind(session.name, self.VC_DEVICE, changes['tapProfileVersion'], source='operator', reason=by)
+            applied['tapProfileVersion'] = changes['tapProfileVersion']
+        if combined:
+            timing_profiles.bind(session, combined, source='operator')
+            applied['timingProfileVersion'] = combined['version']
+        job = self.start_quality_control(session.name)
+        return dict(applied=applied, backup=str(backup.relative_to(session)), job=job)
+
+    @staticmethod
+    def recorded_board_height(session):
+        """QC card: the board height 01 will deliver for this recording (workflow_delivery.board_above_table)."""
+        try:
+            from workflow_delivery import board_above_table
+            value = board_above_table(session)
+        except (ImportError, OSError, ValueError) as error:     # standalone capture station: no 01 delivery code
+            return dict(error=str(error))
+        return dict(value, mm=round(1000 * value['valueM'], 2))
+
+    @staticmethod
+    def time_model_summary(session):
+        """The glove <-> video time model in effect (ego_capture.time_model), for quality.json and the QC card."""
+        from ego_capture import time_model
+        try:
+            m = time_model.effective(session)
+        except (OSError, ValueError, KeyError) as error:
+            return dict(state='unavailable', reason=str(error))
+        g = m.get('glove') or {}
+        return dict(sha256=m['sha256'], source=m['source'], state=m['state'], offsetMs=g.get('offsetMs'),
+                    acceptPostHoc=m['acceptPostHoc'], postHocCandidateMs=m.get('postHocCandidateMs'),
+                    pendingReviews=m['pendingReviews'], choice=m.get('choice'),
+                    sdkHandShapeOffsetMs=(m.get('sdkHandShape') or {}).get('offsetMs'),
+                    overrideMs=m.get('overrideMs'), useRecordingTaps=m.get('useRecordingTaps'),
+                    tapClockProfile=m.get('tapClockProfile'), recordingTapCheck=m.get('recordingTapCheck'),
+                    profileVersion=g.get('profileVersion'))
+
+    @staticmethod
+    def glove_clock_summary(session):
+        """QC card: the glove clock 01 delivers (ego_capture.glove_clock) -- touch on the glove receipt clock with the
+        station glove-vs-image offset, SDK hand shape on bridge_timestamp_sec minus the station filter lag."""
+        from ego_capture import glove_clock
+        try:
+            station = glove_clock.station_default()
+        except (OSError, ValueError) as error:
+            return dict(error=str(error))
+        if not station:
+            return None
+        sdk = station.get('sdkHandShape') or {}
+        per = (sdk.get('perRecording') or {}).get(Path(session).name) or {}
+        return dict(touchStatus=station.get('status'), touchOffsetMs=station.get('offsetMs'),
+                    touchSigmaMs=station.get('sigmaMs'), touchValidated=bool(station.get('validated')),
+                    sdkOffsetMs=sdk.get('offsetMs'), sdkSigmaMs=sdk.get('sigmaMs'), sdkBasis=sdk.get('basis'),
+                    sdkValidated=bool(sdk.get('validated')), recordingLagMs=per.get('filterLagMs'),
+                    setBy=station.get('setBy'))
+
+    @staticmethod
+    def recorded_head_stereo(session_id):
+        """The head-stereo station profile this recording is bound to (what 01 uses via effective_calibration), or
+        None when unbound (01 then uses the device-reported values in calibration.json)."""
+        from ego_capture import head_stereo_profiles as hs
+        try:
+            bound = hs.resolve(session_id)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return dict(error=str(error))
+        if not bound:
+            return None
+        body, row = bound['body'], bound['binding']
+        quality = body.get('quality') or {}
+        return dict(serial=row['serial'], version=row['version'], sha256=row['sha256'], source=row.get('source'),
+                    boundAt=row.get('boundAt'), createdAt=body.get('createdAt'), baselineMm=body.get('baselineMm'),
+                    epipolarPx=quality.get('epipolarPx'),
+                    holdout={k: v.get('epipolarPx') for k, v in (quality.get('holdout') or {}).items()
+                             if isinstance(v, dict)})
 
     def review_setup(self, session_id, source_id=None):
         folder = self.closed_session_path(session_id)
@@ -643,15 +1483,36 @@ class Application:
         return (report if isinstance(report, dict) and report.get('schema') == 'ego-qr-clock-v1'
                 and report.get('session_id') == session.name else None)
 
-    def queue_interrupted_alignment(self):
-        for metadata in (self.root / 'sessions').glob('*/metadata.json'):
+    def quality_job(self, session):
+        active = self.job
+        if active and active.get('label') == QC_JOB and active.get('session_id') == session.name:
+            return {key: value for key, value in active.items() if key != 'result'}
+        receipt = session/'derived/qc-job.json'
+        try:
+            saved = read_json(receipt)
+        except (OSError, ValueError):
             try:
-                data = read_json(metadata)
-                if (data.get('status') == 'recorded' and data.get('auto_qr_sync')
-                        and self.automatic_alignment(metadata.parent) is None):
-                    self.pending_recording_qc.put(metadata.parent.name)
+                legacy = read_json(session/'derived/world-preparation.json')
             except (OSError, ValueError):
-                continue
+                return None
+            if legacy.get('status') != 'running':
+                return None
+            saved = dict(session_id=session.name, label=QC_JOB, status='running',
+                         stages={'spatial': dict(status='running')})
+        if saved.get('status') == 'running':
+            quality = session/'derived/quality.json'
+            try:
+                committed = saved.get('started') is not None and read_json(quality).get('qc_started') == saved['started']
+            except (OSError, ValueError):
+                committed = False
+            if committed:
+                return dict(saved, status='complete', cancel_requested=False, message='已完成')
+            saved.update(status='interrupted', cancel_requested=False,
+                         message='采集服务中断，整理没有完成。可重新开始整理。')
+            for stage in saved.get('stages', {}).values():
+                if stage.get('status') == 'running':
+                    stage['status'] = 'interrupted'
+        return saved
 
     def intake_path(self, folder):
         return self.root / 'intake' / f'{folder.name}.json'
@@ -697,6 +1558,9 @@ class Application:
                     exo_pending=exo_job.get('status') in ('queued', 'running'),
                     checks={part:checks.get(part, {}).get('status') for part in PARTS} if contact else {},
                     cameras=selection.get('cameras', []), square_mm=selection.get('square_mm', 25),
+                    worldFrame=world_summary(folder),
+                    worldReference=(read_json(folder/'derived/world-reference.json') if (folder/'derived/world-reference.json').is_file() else None),
+                    worldSettings=(read_json(folder/'derived/world-settings.json') if (folder/'derived/world-settings.json').is_file() else {}),
                     aligned_exo=bool(exo_results), exo_results=exo_results, tactile_status=tactile_status,
                     needs_review=bool(meta.get('capture_intake_required') and contact and any(
                         checks.get(part, {}).get('status') not in ('pair_confirmed', 'skipped') for part in PARTS)))
@@ -852,6 +1716,8 @@ class Application:
                 folder = self.closed_session_path(session_id)
                 selection = self.intake(folder)
                 if selection.get('cameras'):
+                    if not (folder/'derived/frames.jsonl').is_file():
+                        self.prepare_intake_preview(folder, progress)
                     process_exo(folder, selection['cameras'], self.exo_root, self.exo_profiles,
                                 self.config['minimum_free_bytes'], progress,
                                 measured_square_mm=selection['square_mm'],
@@ -880,114 +1746,319 @@ class Application:
         if path.is_file():
             path.replace(path.with_name(f'exo-session-{time.time_ns()}.json'))
 
+    def prepare_spatial(self, session, progress, *, reprocess=False, decoded_frames=None):
+        """Close/import processing owns the recording reference independently of tactile review."""
+        from workflow_alignment import prepare_recording_world
+        from workflow_capture_inputs import publish_json
+        path = session/'derived/world-preparation.json'
+        if not (reprocess or path.is_file() or read_json(session/'metadata.json').get('automatic_recording_world')):
+            return None
+        try:
+            if not (session/'derived/paired_frames.jsonl').is_file():
+                process_session(session,self.config,progress,infer_pose=False,publish_quality=False)
+            # Post-recording glove products: full glove cells, then the inferred rest baseline when the calibration
+            # has none (write_delivery repeats this as a fallback). A failure here never blocks the world step.
+            if not self.standalone:
+                try:
+                    from workflow_delivery import ensure_recording_derived
+                    ensure_recording_derived(session)
+                except Exception as error:  # optional research delivery products
+                    progress('手套派生数据未生成：' + str(error))
+            result = prepare_recording_world(session, progress, segments=self.segments(),
+                                             decoded_frames=decoded_frames)
+        except (ValueError, OSError, KeyError) as error:
+            result = dict(status='needs_input',reason=str(error))
+            progress('录制空间坐标待补充：'+str(error))
+        except QCCancelled:
+            raise
+        except Exception as error:
+            if not path.is_file():
+                publish_json(path,dict(status='failed',reason=str(error)))
+            raise
+        publish_json(path,result)
+        return result
+
+    @staticmethod
+    def qc_phase(progress, name, function):
+        start_phase = getattr(progress, 'start_phase', None)
+        if start_phase is None:
+            return function(progress)
+        update, finish = start_phase(name)
+        try:
+            value = function(update)
+        except QCCancelled:
+            finish(status='cancelled')
+            raise
+        except Exception as error:
+            finish(str(error))
+            raise
+        if name == 'spatial' and isinstance(value, dict) and value.get('status') == 'needs_input':
+            finish(value.get('reason') or '当前录制欠缺空间定位依据', status='needs_input')
+        else:
+            finish()
+        return value
+
+    def finish_qc(self, progress, spatial, timing, *, timing_first=False, session=None):
+        from concurrent.futures import ThreadPoolExecutor
+
+        if timing_first:
+            self.qc_phase(progress, 'timing', timing)
+            result = self.qc_phase(progress, 'spatial', spatial)
+        else:
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix='ego-qr-qc') as pool:
+                clocks = pool.submit(self.qc_phase, progress, 'timing', timing)
+                result = self.qc_phase(progress, 'spatial', spatial)
+                clocks.result()
+        if session is not None and not self.standalone:
+            from workflow_alignment import refresh_qc_summaries
+
+            getattr(progress, 'check_cancelled', lambda: None)()
+            try:
+                refresh_qc_summaries(session, segments=self.segments())
+            except (OSError, ValueError, KeyError) as error:
+                progress('验收汇总未更新：' + str(error))
+        return result
+
     def prepare_intake_preview(self, session, progress):
         from ego_capture.contact_calibration import prepare_exo_frames
+        from ego_capture.hevc_frames import RecordingFrames
         from ego_capture.qr_sync import analyze_recording
 
-        progress('准备视触复核画面与曲线')
-        process_session(session, self.config, progress, infer_pose=False, publish_quality=False)
-        prepare_exo_frames(session, self.config['minimum_free_bytes'])
-        if self.automatic_alignment(session) is None:
-            progress('为复核建立相机时间参考')
-            analyze_recording(session, progress)
+        def timing(update):
+            prepare_exo_frames(session, self.config['minimum_free_bytes'])
+            if self.automatic_alignment(session) is None:
+                analyze_recording(session, update)
+
+        with RecordingFrames(session, self.config['minimum_free_bytes'], enabled=False) as frames:
+            process_session(session, self.config, progress, infer_pose=False,
+                            publish_quality=False, decoded_frames=frames)
+            timing(progress)
         return self.intake_status(session)
 
     def finalize_intake(self, session, selection, progress):
         from ego_capture.contact_calibration import review_notes
         from ego_capture.exo_calibration import process_exo
+        from ego_capture.hevc_frames import RecordingFrames
         from ego_capture.qr_sync import analyze_recording
 
         versions = self.intake_versions(selection, review_notes(session))
-        qc = process_session(session, self.config, progress, publish_quality=False)
-        qc['intake_versions'] = versions
-        if self.automatic_alignment(session) is None:
-            progress('正在扫描录制的相机二维码')
-            analyze_recording(session, progress)
-        if selection.get('cameras') and not selection.get('exo_auto'):
-            progress('正在对齐选定的 EXO 原片')
-            process_exo(session, selection['cameras'], self.exo_root, self.exo_profiles,
-                        self.config['minimum_free_bytes'], progress,
-                        measured_square_mm=selection['square_mm'],
-                        video_catalog=self.exo_videos(session.name), profile_catalog=self.exo_intrinsics(session.name))
-        elif not selection.get('cameras') and selection.get('selection_saved_at_ns'):
-            self.archive_exo_report(session)
-        dump_json(session / 'derived/quality.json', qc)
-        return qc
+        exo_changed = bool(selection.get('cameras') or selection.get('selection_saved_at_ns'))
+
+        def timing(update):
+            if self.automatic_alignment(session) is None:
+                analyze_recording(session, update)
+            if selection.get('cameras') and not selection.get('exo_auto'):
+                update('正在对齐选定的 EXO 原片')
+                process_exo(session, selection['cameras'], self.exo_root, self.exo_profiles,
+                            self.config['minimum_free_bytes'], update,
+                            measured_square_mm=selection['square_mm'],
+                            video_catalog=self.exo_videos(session.name), profile_catalog=self.exo_intrinsics(session.name))
+            elif not selection.get('cameras') and selection.get('selection_saved_at_ns'):
+                self.archive_exo_report(session)
+
+        with RecordingFrames(session, self.config['minimum_free_bytes']) as frames:
+            qc = self.qc_phase(progress, 'preview', lambda update: process_session(
+                session, self.config, update, publish_quality=False, decoded_frames=frames))
+            qc['intake_versions'] = versions
+            spatial = self.finish_qc(progress, lambda update: self.prepare_spatial(
+                session, update, reprocess=bool(selection.get('cameras')), decoded_frames=frames),
+                timing, timing_first=exo_changed, session=session)
+        # 2026-11-30: like prepare_recording, quality.json carries this run's world preparation (it kept the previous
+        # run's copy, so the card showed stale validFrames / no stage breakdown after a 重新整理 through intake).
+        qc = dict(qc, worldPreparation=spatial) if spatial is not None else qc
+        return dict(qc, timeModel=self.time_model_summary(session))
 
     def prepare_recording(self, session, progress, *, reprocess=False):
-        from ego_capture.contact_calibration import review_notes
+        from ego_capture.contact_calibration import prepare_exo_frames, review_notes
+        from ego_capture.hevc_frames import RecordingFrames
         from ego_capture.qr_sync import analyze_recording
 
         quality = session / 'derived/quality.json'
         publish = reprocess or not quality.is_file()
-        if publish:
-            versions = self.intake_versions(self.intake(session), review_notes(session))
-            qc = process_session(session, self.config, progress, publish_quality=False)
-            qc['intake_versions'] = versions
-        else:
-            qc = read_json(quality)
-        if read_json(session / 'metadata.json').get('contact_calibration'):
-            from ego_capture.contact_calibration import prepare_exo_frames
-            progress('整理任务前后的校准画面…')
-            prepare_exo_frames(session, self.config['minimum_free_bytes'])
-        if reprocess or self.automatic_alignment(session) is None:
-            progress('基础整理完成，正在扫描各路二维码…')
-            analyze_recording(session, progress)
-        if publish:
-            dump_json(quality, qc)
-        return qc
+        meta = read_json(session / 'metadata.json')
 
-    def dispatch_recording_qc(self):
-        """Prepare a closed recording, then align its saved camera sources."""
-        self.dispatch_intake_exo()
-        if self.devices.session or (self.job or {}).get('status') == 'running':
-            return
-        try:
-            session_id = self.pending_recording_qc.get_nowait()
-        except Empty:
-            return
-        try:
-            session = self.closed_session_path(session_id)
-            meta = read_json(session / 'metadata.json')
-        except (OSError, ValueError):
-            return
-        if self.automatic_alignment(session) and (session / 'derived/quality.json').is_file():
-            return
-        if meta.get('capture_intake_required'):
-            if not meta.get('contact_calibration') or self.automatic_alignment(session):
-                return
-            label, prepare = '准备视触复核', self.prepare_intake_preview
-        else:
-            label, prepare = '整理录制数据（QC）', self.prepare_recording
-        try:
-            self.run_job(label, lambda progress: prepare(session, progress), session_id=session.name)
-        except ValueError:
-            # Another local job or capture became active since the idle check.
-            self.pending_recording_qc.put(session_id)
+        def timing(update):
+            if meta.get('contact_calibration'):
+                update('整理任务前后的校准画面')
+                prepare_exo_frames(session, self.config['minimum_free_bytes'])
+            if reprocess or self.automatic_alignment(session) is None:
+                analyze_recording(session, update)
 
-    def run_job(self, label, function, *, session_id=None):
+        spatial_needed = reprocess or meta.get('automatic_recording_world') or (
+            session / 'derived/world-preparation.json').is_file()
+        with RecordingFrames(session, self.config['minimum_free_bytes'], enabled=spatial_needed) as frames:
+            def preview(update):
+                if not publish:
+                    return read_json(quality)
+                qc = process_session(session, self.config, update, publish_quality=False, decoded_frames=frames)
+                qc['intake_versions'] = self.intake_versions(self.intake(session), review_notes(session))
+                return qc
+
+            qc = self.qc_phase(progress, 'preview', preview)
+            spatial = self.finish_qc(progress, lambda update: self.prepare_spatial(
+                session, update, reprocess=reprocess, decoded_frames=frames), timing, session=session)
+            if spatial is not None:
+                qc = dict(qc, worldPreparation=spatial)
+        return dict(qc, timeModel=self.time_model_summary(session))
+
+    @staticmethod
+    def clear_interrupted_qc_scratch(session):
+        from ego_capture.stereo_display import FOLDER
+
+        derived = session/'derived'
+        roots = ((derived, 'qc-frames-*', ('native-gray.u8',)),
+                 (derived/FOLDER, 'build-*', ('stereo.pack', 'index.json')))
+        for directory, pattern, names in roots:
+            if directory.resolve() != directory:
+                continue
+            for scratch in directory.glob(pattern):
+                if scratch.resolve() != scratch or not scratch.is_dir():
+                    continue
+                for name in names:
+                    path = scratch/name
+                    if path.is_file() and path.resolve() == path:
+                        path.unlink()
+                if not any(scratch.iterdir()):
+                    scratch.rmdir()
+
+    def start_quality_control(self, session_id):
+        session = self.closed_session_path(session_id)
+        status = self.intake_status(session)
+        if status['needs_review']:
+            raise ValueError('请在 02 导入与复核确认或跳过任务前后对帧')
+        if status['exo_pending']:
+            raise ValueError('EXO 正在扫描，完成后可整理会话。')
+        selection = self.intake(session)
+        needs_intake = (read_json(session/'metadata.json').get('capture_intake_required')
+                        or selection.get('cameras') or selection.get('selection_saved_at_ns'))
+
+        def process(progress):
+            if needs_intake:
+                return self.finalize_intake(session, selection, progress)
+            return self.prepare_recording(session, progress, reprocess=True)
+
+        return self.run_job(QC_JOB, process, session_id=session.name, qc_session=session)
+
+    def cancel_quality_control(self, session_id):
+        from workflow_capture_inputs import publish_json
+
+        session = self.closed_session_path(session_id)
+        with self.lock:
+            job = self.job
+            if (not self.qc_cancel or not job or job.get('label') != QC_JOB
+                    or job.get('session_id') != session.name or job['status'] != 'running'):
+                raise ValueError('该会话没有正在运行的整理任务')
+            self.qc_cancel.set()
+            job.update(cancel_requested=True, message='正在停止整理…')
+            publish_json(session/'derived/qc-job.json', job)
+            return dict(job)
+
+    def run_job(self, label, function, *, session_id=None, qc_session=None):
+        from workflow_capture_inputs import publish_json
+
         with self.lock:
             if self.job and self.job['status'] == 'running':
                 raise ValueError('已有处理任务正在运行')
             if self.devices.session:
                 raise ValueError('请先停止录制，再处理数据')
-            job = self.job = {'label': label, 'status': 'running',
-                              'message': '正在启动', 'started': time.time()}
+            job = {'label': label, 'status': 'running', 'message': '正在启动', 'started': time.time()}
             if session_id is not None:
                 job['session_id'] = session_id
+            cancel = threading.Event() if qc_session is not None else None
+            if cancel is not None:
+                previous = self.quality_job(qc_session)
+                if previous and previous.get('status') == 'interrupted':
+                    self.clear_interrupted_qc_scratch(qc_session)
+                job['stages'] = {name: dict(status='queued') for name in QC_STAGES}
+                job['cancel_requested'] = False
+                publish_json(qc_session/'derived/qc-job.json', job)
+            self.job = job
+            self.qc_cancel = cancel
+
+        def check_cancelled():
+            if cancel is not None and cancel.is_set():
+                raise QCCancelled('整理已取消')
+
+        def progress(text):
+            check_cancelled()
+            job.update(message=text)
+
+        def start_phase(name):
+            started = time.monotonic()
+            stages = job['stages']
+            with self.lock:
+                check_cancelled()
+                stages[name] = dict(status='running', message='正在处理')
+                publish_json(qc_session/'derived/qc-job.json', job)
+
+            def update(text):
+                with self.lock:
+                    check_cancelled()
+                    stages[name] = dict(status='running', message=text, elapsedSeconds=round(time.monotonic()-started, 2))
+                    job.update(message=text)
+
+            def finish(error=None, *, status=None):
+                with self.lock:
+                    if cancel.is_set():
+                        status = 'cancelled'
+                    message = error or stages[name].get('message')
+                    stages[name] = dict(status=status or ('failed' if error else 'complete'), message=message,
+                                        elapsedSeconds=round(time.monotonic()-started, 2))
+                    publish_json(qc_session/'derived/qc-job.json', job)
+
+            update.check_cancelled = check_cancelled
+            return update, finish
+
+        progress.check_cancelled = check_cancelled
+        if cancel is not None:
+            progress.start_phase = start_phase
 
         def work():
+            status, message = 'complete', '已完成'
+            result = None
             try:
-                result = function(lambda text: job.update(message=text))
-                job.update(status='complete', message='已完成', result=result)
-            except Exception as exc:
-                job.update(status='failed', message=str(exc))
-            finally:
-                job['finished'] = time.time()
+                result = function(progress)
+            except QCCancelled:
+                status, message = 'cancelled', '整理已取消，可重新开始。'
+            except Exception as error:
+                status, message = 'failed', str(error)
+
+            with self.lock:
+                if cancel is not None and cancel.is_set():
+                    status, message = 'cancelled', '整理已取消，可重新开始。'
+                if qc_session is not None:
+                    if status == 'complete':
+                        try:
+                            publish_json(qc_session/'derived/quality.json', dict(result, qc_started=job['started']))
+                        except (OSError, TypeError, ValueError) as error:
+                            status, message = 'failed', str(error)
+                    if status == 'cancelled':
+                        for stage in job['stages'].values():
+                            if stage['status'] in ('queued', 'running'):
+                                stage['status'] = 'cancelled'
+                    try:
+                        publish_json(qc_session/'derived/qc-job.json',
+                                     dict(job, status=status, message=message, finished=time.time()))
+                    except OSError as error:
+                        message += ' · 无法保存任务状态：' + str(error)
+                job.update(status=status, message=message, finished=time.time())
+                if status == 'complete':
+                    job['result'] = result
+
         threading.Thread(target=work, daemon=True).start()
         return job
 
     # ---- honest status --------------------------------------------------
+    def camera_eye_assignment(self, identity):
+        serial = (identity or {}).get('serial')
+        assignments = self.config.get('camera_eye_assignments') or {}
+        return assignments.get(serial) if serial else None
+
+    def live_eye_labels(self, identity, calibration):
+        streams = (self.camera_eye_assignment(identity) or {}).get('streams', {})
+        eyes = {row.get('frame_id'): streams.get(topic, 'unknown') for topic, row in calibration.items()}
+        return [eyes.get(f'cam{i}', 'unknown') for i in (0, 1)]
+
     def calibration_report(self):
         """Camera and glove calibration status, each item carrying its evidence class.
 
@@ -1003,9 +2074,17 @@ class Application:
         from ego_capture import camera_calibration
         dev = self.devices
         cam = dev.state['camera']
+        with dev.lock:
+            identity = dict(dev.identity)
+            calibration = dict(dev.calibration)
+            transforms = dict(dev.transforms)
+        assignment = self.camera_eye_assignment(identity)
         report = camera_calibration.device_calibration_report(
-            dev.calibration, getattr(dev, 'transforms', {}), dev.identity or {},
-            output_root=self.root)
+            calibration, transforms, identity, eye_assignment=assignment)
+        if assignment is None and identity.get('serial'):
+            legacy = camera_calibration.read_eye_assignment(self.root)
+            if legacy and not (self.config.get('camera_eye_assignments') or {}):
+                report['physical_eye']['previous_station_streams'] = legacy.get('streams', {})
         report['wizard'] = camera_calibration.wizard_steps(
             report, has_recording=bool(self.list_sessions()))
         report['sync'] = {
@@ -1060,6 +2139,7 @@ class Application:
                     videos, error = [], str(exc)
             return dict(serial=serial, video=videos, video_error=error,
                         next_name=devices.next_recording_name, offline=not self.connect_devices,
+                        glove_protocol=self.config.get('glove_protocol', 'qnbot_legacy'),
                         serial_selection={kind: self.config.get(f'{kind}_port_override') or ''
                                           for kind in devices.serial_generation},
                         exo=devices.exo.state())
@@ -1134,18 +2214,33 @@ class Application:
         return {'session_id': session_id, 'export_path': str(dest),
                 'bytes': dest.stat().st_size, 'sha256': sha256_file(dest)}
 
-    def delete_session(self, session_id):
-        if self.devices.session and self.devices.session.id == session_id:
-            raise ValueError('该会话正在录制，请先停止录制再删除')
-        if self.job and self.job['status'] == 'running':
-            raise ValueError('已有处理任务正在运行，请等待完成后再删除')
-        if any(segment.recording_id == session_id for segment in self.segments().items()):
-            raise ValueError('此录制已有工作流片段，原始数据需保留。')
-        result = delete_session(self.root, session_id)
-        export = self.export_root / f'{session_id}.zip'
-        if export.exists():
-            export.unlink()
-        return result
+    def import_delete_impact(self, session_id):
+        if self.standalone:
+            raise ValueError('独立采集服务没有导入录制')
+        from ego_capture.imported_recordings import impact
+        return impact(session_id, segments=self.segments())
+
+    def import_delete(self, session_id, signature):
+        if self.standalone:
+            raise ValueError('独立采集服务没有导入录制')
+        from ego_capture.imported_recordings import remove
+        with self.lock:
+            if self.job and self.job['status'] == 'running':
+                raise ValueError('已有处理任务正在运行，请等待完成后再删除')
+            return remove(session_id, signature, segments=self.segments())
+
+    def delete_session_impact(self, session_id):
+        from ego_capture.imported_recordings import capture_impact
+        return capture_impact(session_id, segments=self.segments())
+
+    def delete_session(self, session_id, signature):
+        from ego_capture.imported_recordings import remove_capture
+        with self.lock:
+            if self.devices.session and self.devices.session.id == session_id:
+                raise ValueError('该会话正在录制，请先停止录制再删除')
+            if self.job and self.job['status'] == 'running':
+                raise ValueError('已有处理任务正在运行，请等待完成后再删除')
+            return remove_capture(session_id, signature, segments=self.segments())
 
     def loader_check(self, session_id):
         from transparent_capture.loader import SessionLoader
@@ -1237,15 +2332,24 @@ class CaptureRoutes:
     def app(self):
         return self.server.app
 
-    def send(self, code, data, kind='application/json; charset=utf-8'):
+    def send(self, code, data, kind='application/json; charset=utf-8', *, cache_control='no-store'):
         if isinstance(data, (dict, list)):
             data = json.dumps(data, ensure_ascii=False, allow_nan=False).encode('utf-8')
         if isinstance(data, str):
             data = data.encode('utf-8')
+        gzipped = False
+        if (len(data) > 2048 and 'gzip' in (self.headers.get('Accept-Encoding') or '')
+                and (kind.startswith('application/json') or kind.startswith('text/'))):
+            # 2026-12-01 (load time): segment-view / delivery JSON is 0.5-2.4 MB and compresses ~8x
+            import gzip
+            data, gzipped = gzip.compress(data, compresslevel=5, mtime=0), True
         self.send_response(code)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
+        if gzipped:
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('Cache-Control', cache_control)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.end_headers()
         try:
@@ -1301,6 +2405,15 @@ class CaptureRoutes:
                 from ego_capture.qr_display import response
                 body, kind = response(path)
                 return self.send(200, body, kind)
+            if path == '/api/calibration/timing':
+                return self.send(200, app.timing_calibration.state())
+            if path == '/api/calibration/timing/preview':
+                return self.send(200, app.timing_calibration.preview())
+            if path == '/api/calibration/visuotactile-clock':
+                return self.send(200, app.visuotactile_clock_state())
+            if path == '/api/calibration/visuotactile-clock/profile':
+                return self.send(200, app.visuotactile_clock_profile(query.get('kind', ['vc'])[0],
+                                                                     query.get('version', ['0'])[0]))
             if path == '/api/calibration/qr-inputs':
                 return self.send(200, {'videos': sorted(app.exo_videos(query.get('id', [''])[0])),
                                        'directory': str(app.exo_root)})
@@ -1338,6 +2451,8 @@ class CaptureRoutes:
                     return self.send_review_video(track.path)
                 if path.endswith('-poster'):
                     image = track.poster()
+                elif 'frame' in query:
+                    image = track.frame_at(int(query['frame'][0]))
                 else:
                     time_s = float(query.get('time_s', ['nan'])[0])
                     image = track.frame(time_s)
@@ -1358,6 +2473,13 @@ class CaptureRoutes:
                 return self.send(200, app.automatic_alignment(folder) or {'status':'missing'})
             if path == '/api/live/sources':
                 return self.send(200, app.live_sources())
+            if path.startswith('/preview/live/') and path.endswith('.mjpg'):
+                role = path.removeprefix('/preview/live/').removesuffix('.mjpg')
+                if role not in ('0','1','exo1','exo2','exo3'):
+                    raise ValueError('无效的预览来源')
+                from .live_preview import serve
+                return serve(self, app.devices, int(role) if role.isdigit() else role,
+                             overlay=query.get('overlay') == ['pose'])
             if path.startswith('/frame/exo'):
                 role = path.removeprefix('/frame/').removesuffix('.jpg')
                 with app.devices.lock:
@@ -1373,6 +2495,8 @@ class CaptureRoutes:
                            qr_phone_url=app.qr_phone_url, contact_calibration_supported='glove' in app.devices.recording_glove_streams(),
                            recording_blocker=(app.devices.recording_blocker() if app.connect_devices else
                                               '当前为离线整理模式。连接设备并取消 --offline 后可录制。'),
+                           recording_world_blocker=(app.devices.recording_blocker(exo_optional=True) if app.connect_devices
+                                                    else '当前为离线整理模式。连接设备后可录制。'),
                            code_root=str(ROOT), git_commit=app.git_commit,
                            origin_expected=['http://127.0.0.1:%d' % app.config['port'],
                                             'http://localhost:%d' % app.config['port']],
@@ -1385,17 +2509,23 @@ class CaptureRoutes:
                 # needs, so live preview latency is decoupled from the heavy
                 # full /api/state snapshot.
                 d = app.devices
+                from ego_capture.record_controls import status
                 with d.lock:
                     session = d.session
+                    seconds = (time.monotonic_ns() - session.start_mono_ns) / 1e9 if session else 0.
                     rec = (dict(session_id=session.id, name=session.metadata.get('name'),
                                 contact_phase=d.contact_phase(session),
-                                seconds=(time.monotonic_ns() - session.start_mono_ns) / 1e9,
-                                bytes=session.byte_count + d.exo.bytes()) if session else None)
+                                seconds=seconds, recording_world=session.metadata.get('recording_world'),
+                                bytes=session.byte_count + d.exo.bytes(), **status(session, seconds)) if session else None)
                     now = time.monotonic()
                     payload = {
                         'ts': time.time(), 'server_mono_ns': time.monotonic_ns(),
                         'mode': d.state['mode'], 'notice': d.state['notice'],
                         'cam_shape': [d.state['camera'].get(f'cam{cam}_shape') for cam in (0, 1)],
+                        'preview_size': list(d.preview_size),
+                        'physical_eyes': app.live_eye_labels(d.identity, d.calibration),
+                        'vision_sides': list(d.vision_sides),
+                        'vision_detected': [row['hand'] for row in d.state['pose'].get('hands', [])],
                         'previews_present': [
                             preview is not None and entry is not None and now - entry['arrived'] < 3
                             for preview, entry in zip(d.previews, d.latest, strict=True)],
@@ -1409,11 +2539,20 @@ class CaptureRoutes:
                     cursor = int(query.get('cursor', ['0'])[0])
                 except ValueError:
                     raise ValueError('cursor must be an integer')
+                if query.get('compact') == ['1']:
+                    return self.send(200, app.devices.drain_touch(detail=False))
                 return self.send(200, app.devices.drain_touch(cursor))
             if path == '/api/settings/paths':
                 return self.send(200, app.path_settings())
             if path == '/api/calibration':
                 return self.send(200, app.calibration_report())
+            if path == '/api/phone-page':
+                from ego_capture import phone_page
+                return self.send(200, phone_page.status(app))
+            if path == '/api/calibration/head-stereo':
+                return self.send(200, app.head_stereo_state())
+            if path == '/api/calibration/head-stereo/progress':
+                return self.send(200, app.head_stereo_progress().snapshot())
             if path == '/api/calibration/recorded-device':
                 folder = app.closed_session_path(query.get('id', [''])[0])
                 return self.send(200, app.recorded_device_report(read_json(folder / 'calibration.json')))
@@ -1423,6 +2562,9 @@ class CaptureRoutes:
                 return self.send(200, app.devices.probe_report())
             if path == '/api/probe/sequence':
                 return self.send(200, app.devices.probe_sequence_status())
+            if path in ('/api/recording-world/board/0.jpg', '/api/recording-world/board/1.jpg'):
+                image = app.recording_world().board_preview(int(path[-5]))
+                return self.send(200, image, 'image/jpeg') if image else self.send(404, {'message': '等待双目标定板画面'})
             if path.startswith('/api/world/preview/'):
                 eye = path.removeprefix('/api/world/preview/').removesuffix('.jpg')
                 world = app.world_space()
@@ -1431,9 +2573,12 @@ class CaptureRoutes:
                 return self.send(200, image, 'image/jpeg') if image else self.send(404, {'message': '等待相机分目画面'})
             if path == '/api/world/stream':
                 from .world_stream import serve
-                return serve(self, app.world_space())
+                return serve(self, app.world_space(), rate_hz=30 if query.get('rate') == ['30'] else 120)
             if path == '/api/world/state':
                 return self.send(200, app.world_space().snapshot())
+            if path == '/api/recording-world/state':
+                view = query.get('view', ['world'])[0]
+                return self.send(200, app.recording_world().snapshot(view))
             if path == '/api/handpose/contract':
                 return self.send(200, app.handpose_module().contract_report())
             if path == '/api/handpose/fixture':
@@ -1470,6 +2615,43 @@ class CaptureRoutes:
                                  app.marker_layout_module().marker_plate_png(int(idx),
                                                                              pixels=pixels),
                                  'image/png')
+            if path == '/api/calibration/wrist-profiles':
+                return self.send(200, app.wrist_archive())
+            if path.startswith('/api/calibration/recordings/') and path.endswith('/glove-weights'):
+                # Read-only: glove cell -> MANO face weights W of the map the recording uses (glove_surface_weights).
+                from ego_capture import touch_layout
+                rid = urllib.parse.unquote(path[len('/api/calibration/recordings/'):-len('/glove-weights')])
+                try:
+                    return self.send(200, touch_layout.weights_of_recording(rid))
+                except LookupError as error:
+                    return self.send(200, dict(recordingId=rid, exists=False, error=str(error)))
+            if path.startswith('/api/calibration/recordings/') and path.endswith('/glove-map'):
+                # Read-only: the glove touch map (设定档案 version) a recording uses, glove_touch_maps.resolve; 03 reads
+                # the same resolution. No binding -> map/binding null (not 404).
+                from ego_capture import glove_touch_maps as gtm
+                rid = urllib.parse.unquote(path[len('/api/calibration/recordings/'):-len('/glove-map')])
+                got = gtm.resolve(rid)
+                if got is None:
+                    return self.send(200, dict(recordingId=rid, exists=False, id=None, profileId=None, version=None,
+                                               sha256=None, path=None, binding=None, map=None))
+                where = Path(got['path'])
+                return self.send(200, dict(recordingId=rid, exists=True, id=got['id'], profileId=gtm.lineage(got['map']),
+                                           name=gtm.display_name(got['map']), version=got['version'], sha256=got['sha256'],
+                                           path=where.relative_to(ROOT).as_posix() if where.is_relative_to(ROOT) else str(where),
+                                           binding=got['binding'], map=got['map']))
+            if path in ('/api/calibration/touch-layouts', '/api/calibration/touch-layout'):
+                # 01 设备与标定 → 手套触觉布局: setting profiles (glove touch maps: five fingers + palm, cells, directions,
+                # MANO area); every recording picks one profile. touch-layouts = profiles + recordings, touch-layout = one.
+                from ego_capture import touch_layout
+                known = app.touch_layout_recordings()
+                if path.endswith('layouts'):
+                    return self.send(200, touch_layout.profiles(known))
+                try:
+                    return self.send(200, touch_layout.read_profile((query.get('profile') or [''])[0] or None,
+                                                                    default_for=(query.get('default') or [''])[0] or None,
+                                                                    map_id=(query.get('version') or [''])[0] or None))
+                except LookupError as error:
+                    return self.send(404, {'error': str(error)})
             if path == '/api/handpose/marker-registration':
                 record = app.root / 'calibration' / 'marker-registration.json'
                 if not record.exists():
@@ -1568,44 +2750,117 @@ class CaptureRoutes:
                     meta = read_json(p / 'metadata.json')
                     if meta.get('session_id') != p.name:
                         raise ValueError('录制身份不一致')
+                    preview = p / 'derived/capture-preview.json'
                     detail = {'metadata': meta,
                               'quality': read_json(quality) if quality.is_file() else None,
-                              'setup': app.review_setup(p.name)}
+                              'preview_quality': read_json(preview) if not quality.is_file() and preview.is_file() else None,
+                              'setup': app.review_setup(p.name), 'glove_clock': app.glove_clock_summary(p),
+                              'parameters': app.editable_parameters(p)}
                     if view == ['review']:
                         from workflow_segments import review_intervals
+                        from visuotactile.storage import active_ranges, is_paused, paused_ranges
+                        from ego_capture.record_controls import read_marks
+                        pauses = paused_ranges(meta)
+                        detail['active_ranges'] = active_ranges(meta)
+                        detail['operator_marks'] = read_marks(p, meta['duration_s'])
                         guided_file = p / guided_capture.FILE
                         guided = read_json(guided_file) if guided_file.is_file() else None
                         detail['segments'] = review_intervals(p.name, meta['duration_s'], guided, registry=app.segments())
                         detail['exo_views'] = [track.describe() for track in app.exo_review_views(p, meta)]
                         detail['frames'] = read_jsonl(p / 'derived/paired_frames.jsonl')
+                        from ego_capture.stereo_display import load_stereo_display
+                        display = load_stereo_display(p)
+                        if display:
+                            detail['stereo_cache'] = {name:display[name] for name in ('generation', 'fps', 'frames')}
+                        if detail['quality'] or detail['preview_quality']:
+                            detail['touch_signal'] = app.replay_touch_signal(p)
+                        timing, camera = {}, None
                         if meta.get('contact_calibration'):
                             from visuotactile.storage import recorded_task_range
                             task = recorded_task_range(meta)
                             from ego_capture.contact_calibration import timing_for_recording
-                            timing, _, _ = timing_for_recording(p, meta)
+                            timing, camera, _ = timing_for_recording(p, meta)
                             detail['tactile_timing'] = timing
                             detail['task_range'] = task
                             detail['segments'] = [row for row in detail['segments']
                                                   if task and task[0] <= row['startS'] < row['endS'] <= task[1]]
                             detail['frames'] = [
                                 row for row in detail['frames'] if task and task[0] <= row['t_s'] < task[1]]
+                            if display:
+                                detail['stereo_cache']['frames'] = [
+                                    row for row in display['frames'] if task and task[0] <= row[2] < task[1]]
                             if task and not any(row['name'] == 'task' and (row['startS'],row['endS']) == task
                                                 for row in detail['segments']):
                                 detail['segments'].insert(0, dict(name='task',label='正式任务',
                                                                   startS=task[0],endS=task[1],category='normal'))
+                        if pauses:
+                            detail['frames'] = [row for row in detail['frames'] if not is_paused(row['t_s'], pauses)]
+                            if display:
+                                detail['stereo_cache']['frames'] = [
+                                    row for row in detail['stereo_cache']['frames'] if not is_paused(row[2], pauses)]
+                        if detail['quality'] or detail['preview_quality']:
+                            from ego_capture.contact_calibration import review_camera_axes
+                            from ego_capture.recorded_tactile import review_touch_curves
+                            try:
+                                axes = review_camera_axes(p, meta, camera) if camera else None
+                                curves = review_touch_curves(p, meta, timing, axes)
+                            except (OSError, KeyError, ValueError, TypeError):
+                                curves = []
+                            if pauses:
+                                for curve in curves:
+                                    curve['samples'] = [point for point in curve['samples'] if not is_paused(point[0], pauses)]
+                            detail['touch_curves'] = curves
                     return self.send(200, detail)
-                signals = []
-                if quality.exists():
-                    import numpy as np
-                    with np.load(p / 'derived/glove_signals.npz', allow_pickle=False) as z:
-                        stride = max(1, len(z['time_s']) // 1500)
-                        signals = list(zip(z['time_s'][::stride].tolist(), z['score'][::stride].tolist()))
+                preview_ready = (p / 'derived/capture-preview.json').is_file()
+                signals = app.replay_touch_signal(p) if quality.is_file() or preview_ready else []
                 return self.send(200, {'metadata': read_json(p / 'metadata.json'),
                                        'annotations': read_json(p / 'annotations.json'),
                                        'quality': read_json(quality) if quality.exists() else None,
                                        'guided_capture': read_json(p / guided_capture.FILE) if (p / guided_capture.FILE).exists() else None,
                                        'frames': read_jsonl(p / 'derived/paired_frames.jsonl'),
                                        'signals': signals})
+            if path == '/api/session/delete-impact':
+                return self.send(200, app.delete_session_impact(query.get('id', [''])[0]))
+            if path == '/api/session/import-delete-impact':
+                return self.send(200, app.import_delete_impact(query.get('id', [''])[0]))
+            if path == '/api/workflow-segments':
+                # Registered segments of one recording with the backend's alignment/delivery state.
+                from workflow_alignment import alignment_state, delivery_status
+                p = app.closed_session_path(query.get('session_id', [''])[0])
+                registry = app.segments()
+                rows = []
+                for s in registry.items():
+                    if s.recording_id != p.name or s.legacy:
+                        continue
+                    state = (registry.input_status(s) if registry.standalone else
+                             dict(alignment_state(s), deliveryStatus=delivery_status(s, viewer=registry.viewer)))
+                    rows.append(dict(key=s.key, name=s.segment_id, category=s.row.get('category'),
+                                     start_s=s.row['start_s'], end_s=s.row['end_s'], aligned=state['aligned'],
+                                     reason=state.get('reason'), deliveryStatus=state['deliveryStatus']))
+                rows.sort(key=lambda row: row['start_s'])
+                return self.send(200, {'session_id': p.name, 'segments': rows})
+            if path == '/api/world-frame/live':
+                from ego_capture.world_frame import live_board
+                from ego_capture.exo_station import square_mm
+                picture=app.devices.previews[0]
+                latest=app.devices.latest[0]
+                if not picture or not latest or time.monotonic()-latest['arrived']>=3:
+                    return self.send(200,dict(status='waiting',cameraFromWorld=None))
+                return self.send(200,live_board(picture,app._live_intrinsics_cam0(),square_mm(app)))
+            if path == '/api/alignment/live':
+                # Live check of the unified alignment: 01's tag chain on the newest exposure.
+                from ego_capture.live_alignment import snapshot
+                from ego_capture.marker_layout import layout_path, load_layout
+                with app.devices.lock:
+                    session = app.devices.session
+                    layouts = session.metadata.get('wristMarkerLayouts') if session else None
+                source = 'recording' if layouts else 'station'
+                if not layouts and layout_path(app.root).is_file():
+                    # Same left-hand stamping as a new recording (station_devices.start_recording).
+                    layout = load_layout(app.root)
+                    layouts = {'left': {'frame': layout['frame'], 'markers': layout['markers']}}
+                from ego_capture.exo_station import square_mm
+                return self.send(200, snapshot(app.devices, layouts, layout_source=source, square_mm=square_mm(app)))
             if path == '/api/export':
                 return self.send(200, app.export_session(query.get('id', [''])[0]))
             if path == '/api/loader-check':
@@ -1618,6 +2873,20 @@ class CaptureRoutes:
                     raise ValueError('Invalid camera')
                 image = app.devices.previews[cam]
                 return self.send(200, image, 'image/jpeg') if image else self.send(404, {'message': '等待画面'})
+            if path == '/api/stereo-frame':
+                from ego_capture.stereo_display import load_stereo_display, read_stereo_frame
+                folder = app.closed_session_path(query.get('id', [''])[0])
+                eye = query.get('eye', [''])[0]
+                ns = query.get('ns', [''])[0]
+                if eye not in ('0', '1') or not re.fullmatch(r'[0-9]{1,20}', ns):
+                    raise ValueError('无效的双目缓存帧')
+                index = load_stereo_display(folder)
+                revision = query.get('v', [''])[0]
+                frame = (read_stereo_frame(folder, index, int(eye), ns)
+                         if index and revision == index['generation'] else None)
+                if frame is None:
+                    return self.send(404, {'error':'双目缓存缺少对应曝光'})
+                return self.send(200, frame, 'image/jpeg', cache_control='private, max-age=31536000, immutable')
             if path == '/api/image':
                 relative = query.get('image', [''])[0]
                 if not re.fullmatch(r'cam[01]/[0-9]+\.jpg', relative):
@@ -1626,7 +2895,8 @@ class CaptureRoutes:
                 return self.send(200, image.read_bytes(), 'image/jpeg')
             if path in ('/', '/index.html', '/app.js', '/style.css', '/guided-capture.js',
                         '/review_event_view.js', '/recorded-hand-view.js', '/exo-setup.js', '/contact-calibration.js',
-                        '/station-paths.js', '/world.html', '/world.js', '/world-display.js'):
+                        '/station-paths.js', '/world.html', '/world.js', '/world-display.js', '/recording-world.js', '/recording-wrist.js',
+                        '/touch-layout.js', '/head-stereo.js', '/phone-page.js', '/visuotactile-clock.js'):
                 p = WEB / ('index.html' if path == '/' else path[1:])
                 return self.send(200, p.read_bytes(),
                                  (mimetypes.guess_type(p.name)[0] or 'text/plain') + '; charset=utf-8')
@@ -1698,6 +2968,23 @@ class CaptureRoutes:
             elif path == '/api/exo/station/profiles':
                 from ego_capture import exo_station
                 result = exo_station.import_profiles(app)
+            elif path == '/api/calibration/head-stereo/capture':
+                result = app.head_stereo_compute(data)
+            elif path == '/api/calibration/head-stereo/stop':
+                app.head_stereo_progress().request_stop()               # 「结束并计算」: stop the capture, then solve
+                result = app.head_stereo_progress().snapshot()
+            elif path == '/api/calibration/head-stereo/save':
+                result = app.head_stereo_save(data)
+            elif path == '/api/calibration/head-stereo/set-current':
+                result = app.head_stereo_set_current(data)
+            elif path == '/api/phone-page/start':
+                # read-only QR clock / board page on the LAN address (ego_capture.phone_page); safe at any time,
+                # recording or not: it only starts a listener and never touches the capture.
+                from ego_capture import phone_page
+                result = phone_page.start(app)
+            elif path == '/api/recording-world/exo-profile':
+                from ego_capture import exo_station
+                result = exo_station.bind_live_profile(app, data.get('role'), data.get('profile_id'))
             elif path == '/api/calibration/recorded-device':
                 result = app.recorded_device_report(data)
             elif path == '/api/live/source':
@@ -1724,11 +3011,31 @@ class CaptureRoutes:
                             dump_json(app.config_path, saved)
                             app.config['exo_sources'] = assignments
                 result = app.live_sources(refresh_video=False)
-            elif path == '/api/record/quick':
+            elif path == '/api/live/vision':
                 if not app.connect_devices:
                     raise ValueError('当前为离线整理模式')
-                result = {'session_id': dev.start_quick_recording(
-                    data.get('name', ''), contact_calibration=data.get('contact_calibration', False))}
+                sides = data.get('sides')
+                if not isinstance(sides, list) or len(sides) > 2 or any(side not in ('Left','Right') for side in sides):
+                    raise ValueError('请选择左手或右手')
+                sides = [side for side in ('Left','Right') if side in sides]
+                with dev.lock, app.lock:
+                    saved = read_json(app.config_path)
+                    saved['vision_pose_sides'] = sides
+                    dump_json(app.config_path, saved)
+                    app.config['vision_pose_sides'] = sides
+                    dev.set_vision_sides(sides)
+                result = {'sides': sides}
+            elif path == '/api/recording-world/config':
+                world = app.recording_world()
+                world.configure(data.get('settings'), reset=data.get('reset') is True)
+                result = world.snapshot('raw')
+            elif path in ('/api/record/quick', '/api/record/start', '/api/record/start-unlimited'):
+                if path == '/api/record/quick' and not app.connect_devices:
+                    raise ValueError('当前为离线整理模式')
+                result = {'session_id': app.start_world_recording(path, data)}
+            elif path in ('/api/record/mark', '/api/record/pause', '/api/record/resume'):
+                from ego_capture.record_controls import change
+                result = change(dev, data, path.rsplit('/', 1)[1])
             elif path == '/api/record/task-boundary':
                 result = dev.mark_task_boundary(data.get('session_id'), data.get('action'))
             elif path == '/api/contact-calibration/review':
@@ -1736,11 +3043,11 @@ class CaptureRoutes:
                 folder = app.closed_session_path(data.get('session_id'))
                 with app.lock:
                     result = save_check(folder, data.get('part'), data.get('action'), data)
-            elif path == '/api/record/start':
-                result = {'session_id': dev.start_recording(data)}
-            elif path == '/api/record/start-unlimited':
-                metadata = dict(data, capture_mode='manual_unlimited')
-                result = {'session_id': dev.start_recording(metadata, enforce_recording_limits=False)}
+            elif path == '/api/contact-calibration/posthoc-window':
+                # 事后校准: decode the ego frames around one chosen contact moment of a recording without calibration.
+                from ego_capture.contact_calibration import prepare_posthoc
+                folder = app.closed_session_path(data.get('session_id'))
+                result = prepare_posthoc(folder, data.get('part'), data.get('center_s'))
             elif path.startswith('/api/guided/'):
                 from ego_capture import guided_capture
                 actions = {'/api/guided/begin': guided_capture.begin,
@@ -1754,6 +3061,8 @@ class CaptureRoutes:
             elif path == '/api/record/stop':
                 with dev.lock:
                     session = dev.session
+                    if data.get('session_id') and (not session or session.id != data['session_id']):
+                        raise ValueError('当前录制已变更，请刷新后重试。')
                     result = {'session_id': dev.stop_recording(),
                               'exo': session.metadata.get('exo_live', {}) if session else {}}
             elif path == '/api/touch/baseline':
@@ -1763,13 +3072,28 @@ class CaptureRoutes:
                 # from the operator covering one lens. Only streams the device actually
                 # reported may be assigned, and an unassigned stream stays `unknown`.
                 from ego_capture import camera_calibration
-                known = set(camera_calibration.stream_reports(dev.calibration))
-                if not known:
-                    raise ValueError('尚未收到相机自报内参，请先连接相机再提交左右目对应')
-                submitted = {str(k): v for k, v in (data.get('streams') or {}).items()}
-                if not submitted or not set(submitted) <= known:
-                    raise ValueError('提交的相机流与设备自报的流不一致')
-                result = camera_calibration.write_eye_assignment(app.root, submitted)
+                with dev.lock, app.lock:
+                    known = set(camera_calibration.stream_reports(dev.calibration))
+                    serial = dev.identity.get('serial')
+                    if not known or not serial:
+                        raise ValueError('等待相机上报序列号和内参，再保存左右目对应')
+                    submitted = data.get('streams')
+                    if not isinstance(submitted, dict) or not submitted or not set(submitted) <= known:
+                        raise ValueError('提交的相机流与设备自报的流不一致')
+                    if any(eye not in camera_calibration.PHYSICAL_EYES for eye in submitted.values()):
+                        raise ValueError('请选择物理左目、物理右目或未确认')
+                    roles = [eye for eye in submitted.values() if eye != 'unknown']
+                    if len(set(roles)) != len(roles):
+                        raise ValueError('两路视频不能设置为同一个物理眼')
+                    result = dict(method='operator_observed_cover_one_lens', serial=serial,
+                                  streams={topic: submitted.get(topic, 'unknown') for topic in sorted(known)},
+                                  recorded_at_unix=time.time())
+                    saved = read_json(app.config_path)
+                    assignments = dict(saved.get('camera_eye_assignments') or {}, **{serial: result})
+                    saved['camera_eye_assignments'] = assignments
+                    dump_json(app.config_path, saved)
+                    app.config['camera_eye_assignments'] = assignments
+                    dev.config['camera_eye_assignments'] = assignments
             elif path == '/api/intake/files':
                 folder = app.closed_session_path(data.get('session_id', ''))
                 field = data.get('field')
@@ -1777,6 +3101,29 @@ class CaptureRoutes:
                     raise ValueError('请选择 EXO 视频或内参档案')
                 chosen = station_paths.choose(field, app.config_base, data.get('current', ''))
                 result = app.add_intake_files(folder, field, chosen) if chosen else app.intake_status(folder)
+            elif path in ('/api/intake/world-frame','/api/intake/world-reference'):
+                # Align the selected registered segments (default: all of them) and write their
+                # 01 deliveries. The whole recording is never aligned.
+                from workflow_alignment import align_segments, refresh_working_reference
+                from workflow_capture_inputs import publish_json
+                folder=app.closed_session_path(data.get('session_id',''))
+                mode=data.get('mode')
+                square=float(data.get('square_mm',25))
+                keys=data.get('segments')
+                if mode not in ('board','stereo','auto') or not 15<=square<=40:
+                    raise ValueError('请核对世界系方案和标定板格长')
+                if keys is not None and (not isinstance(keys,list) or not keys or not all(isinstance(k,str) for k in keys)):
+                    raise ValueError('请至少选择一个片段')
+                def align(progress):
+                    settings_path=folder/'derived/world-settings.json'
+                    settings=read_json(settings_path) if settings_path.is_file() else {}
+                    if path == '/api/intake/world-reference':
+                        result = refresh_working_reference(folder.name,segments=app.segments(),mode=mode)
+                        publish_json(settings_path,dict(settings,mode=mode,squareMm=square))
+                        return result
+                    publish_json(settings_path,dict(settings,mode=mode,squareMm=square))
+                    return align_segments(folder.name,keys,segments=app.segments(),progress=progress)
+                result=app.run_job('整理世界坐标',align,session_id=folder.name)
             elif path == '/api/intake':
                 folder = app.closed_session_path(data.get('session_id', ''))
                 result = app.save_intake_choices(folder, data.get('cameras'), data.get('square_mm', 25))
@@ -1799,12 +3146,15 @@ class CaptureRoutes:
                 folder = app.closed_session_path(data.get('session_id', ''))
                 if not (folder / 'derived/quality.json').is_file():
                     raise ValueError('请先整理头戴双目和手套录制')
-                result = app.run_job('EXO 标定与对齐', lambda progress: process_exo(
-                    folder, data.get('cameras'), app.exo_root, app.exo_profiles,
-                    app.config['minimum_free_bytes'], progress,
-                    measured_square_mm=data.get('square_mm', 25),
-                    video_catalog=app.exo_videos(folder.name), profile_catalog=app.exo_intrinsics(folder.name)),
-                    session_id=folder.name)
+                def align_exo(progress):
+                    report = process_exo(folder, data.get('cameras'), app.exo_root, app.exo_profiles,
+                                         app.config['minimum_free_bytes'], progress,
+                                         measured_square_mm=data.get('square_mm', 25),
+                                         video_catalog=app.exo_videos(folder.name),
+                                         profile_catalog=app.exo_intrinsics(folder.name))
+                    app.prepare_spatial(folder, progress, reprocess=True)
+                    return report
+                result = app.run_job('EXO 标定与对齐', align_exo, session_id=folder.name)
             elif path == '/api/calibration/qr-sync':
                 from ego_capture.qr_sync import analyze
                 folder = app.closed_session_path(data.get('session_id', ''))
@@ -1859,15 +3209,56 @@ class CaptureRoutes:
                 dev.session.event(data['kind'], note=str(data.get('note', ''))[:1000],
                                   source='operator_button_not_precise_ground_truth')
                 result = {'ok': True}
+            elif path == '/api/calibration/touch-layout/save':
+                from ego_capture import touch_layout
+                known = app.touch_layout_recordings()
+                try:
+                    saved = touch_layout.save_profile(data, known)
+                except FileExistsError:
+                    return self.send(409, {'error': '这个设定档案已有更新的版本，请重新读取后再保存'})
+                result = dict(saved=saved, **touch_layout.profiles(known))
+            elif path == '/api/calibration/touch-layout/settings':
+                # 标定档设置: main hand and what the other hand uses (mirror | none) -> a new version.
+                from ego_capture import touch_layout
+                known = app.touch_layout_recordings()
+                try:
+                    saved = touch_layout.save_settings(data)
+                except FileExistsError:
+                    return self.send(409, {'error': '这个设定档案已有更新的版本，请重新读取后再保存'})
+                result = dict(saved=saved, **touch_layout.profiles(known))
+            elif path == '/api/calibration/touch-layout/weights-preview':
+                # Read-only preview of W for the card's unsaved layout; nothing is stored.
+                from ego_capture import touch_layout
+                result = touch_layout.weights_preview(data)
+            elif path == '/api/calibration/touch-layout/bind':
+                from ego_capture import touch_layout
+                known = app.touch_layout_recordings()
+                # 高级: map_id = pin the recording to that version of the station 档案; null = follow the latest version.
+                touch_layout.bind_profile(data.get('recording_id'), data.get('map_id'), known)
+                result = touch_layout.profiles(known)
+            elif path == '/api/calibration/wrist-profiles/import':
+                from ego_capture import wrist_profiles as archive
+                row = archive.import_profile(data.get('profile'), app.root)
+                result = dict(app.wrist_archive(), imported=dict(row, path=str(row['path'])))
+            elif path == '/api/calibration/wrist-profiles/bind':
+                from ego_capture import wrist_profiles as archive
+                archive.bind(data.get('recording_id'), data.get('profile_id'),
+                             reason=str(data.get('reason') or '标定页指定'), root=app.root)
+                result = app.wrist_archive()
             elif path == '/api/world/action':
                 result = app.world_space().action(data.get('action'), data)
             elif path == '/api/world/config':
-                result = app.world_space().save(data)
+                from ego_capture import exo_station
+                square = exo_station.validate_square(data.get('table_square_mm', exo_station.square_mm(app)))
+                result = app.set_table_square(square, fixed_settings=data)
             elif path == '/api/handpose/marker-layout':
                 module = app.marker_layout_module()
                 stored = module.save_layout(app.root, data.get('layout') or {})
                 result = dict(stored)
                 result['summary'] = module.layout_summary(stored)
+            elif path == '/api/handpose/wrist-assist':
+                from ego_capture.wrist_calibration import handle
+                result = handle(app, data)
             elif path == '/api/handpose/marker-calibrate':
                 result = app.marker_registration(data)
             elif path == '/api/events/ensure':
@@ -1889,23 +3280,46 @@ class CaptureRoutes:
             elif path == '/api/review-setup':
                 result = app.review_setup(data['session_id'], data['source_id'])
             elif path == '/api/process':
-                p = app.closed_session_path(data['session_id'])
-                status = app.intake_status(p)
-                if status['needs_review']:
-                    raise ValueError('请在 02 导入与复核确认或跳过任务前后对帧')
-                if status['exo_pending']:
-                    raise ValueError('EXO 正在扫描，完成后可整理会话。')
-                selection = app.intake(p)
-                if (read_json(p / 'metadata.json').get('capture_intake_required')
-                        or selection.get('cameras') or selection.get('selection_saved_at_ns')):
-                    process = lambda progress: app.finalize_intake(p, selection, progress)
-                else:
-                    process = lambda progress: app.prepare_recording(p, progress, reprocess=True)
-                result = app.run_job('整理录制数据（QC）', process, session_id=p.name)
+                result = app.start_quality_control(data['session_id'])
+            elif path == '/api/calibration/timing/start':
+                result = app.timing_calibration.start()
+            elif path == '/api/calibration/timing/stop':
+                result = app.timing_calibration.stop()
+            elif path == '/api/calibration/timing/recompute':
+                result = app.timing_calibration.recompute(data.get('recording_id'))
+            elif path == '/api/calibration/timing/save':
+                result = app.timing_calibration.save(data)
+            elif path == '/api/calibration/timing/current':
+                result = app.timing_calibration.set_current(data.get('version'))
+            elif path == '/api/calibration/visuotactile-clock/compute':
+                result = app.visuotactile_clock_compute(data.get('recording_id'))
+            elif path == '/api/calibration/visuotactile-clock/save':
+                result = app.visuotactile_clock_save(data.get('token'))
+            elif path == '/api/calibration/visuotactile-clock/set-current':
+                result = app.visuotactile_clock_set_current(data)
+            elif path == '/api/calibration/visuotactile-clock/manual':
+                result = app.visuotactile_clock_manual(data)
+            elif path == '/api/calibration/sdk-hand-delay/measure':
+                result = app.sdk_delay_measure(data.get('recording_id'))
+            elif path == '/api/calibration/sdk-hand-delay/save':
+                result = app.sdk_delay_save(data.get('token'))
+            elif path == '/api/calibration/sdk-hand-delay/manual':
+                result = app.sdk_delay_manual(data)
+            elif path == '/api/calibration/sdk-hand-delay/set-current':
+                result = app.sdk_delay_set_current(data)
+            elif path == '/api/calibration/sdk-hand-delay/confirm':
+                result = app.sdk_delay_confirm(data)
+            elif path == '/api/session/parameters':
+                result = app.apply_parameters(data.get('session_id'), data.get('changes'))
+            elif path == '/api/session/board-height':
+                result = app.set_board_height(data.get('session_id'), data.get('board_above_table_mm'))
+            elif path == '/api/process/cancel':
+                result = app.cancel_quality_control(data['session_id'])
             elif path == '/api/workflow-segments':
                 from workflow_segments import register
                 p = app.closed_session_path(data['session_id'])
                 result = register(p.name, data['name'], data['start_s'], data['end_s'], data.get('category', 'normal'),
+                                  label=data.get('label'), source=data.get('source'),
                                   segments=app.segments(), preview_root=app.root if app.standalone else ROOT)
                 from ego_capture.manual_events import copy_custom_events
                 try:
@@ -1930,8 +3344,10 @@ class CaptureRoutes:
                                      lambda progress: build_dataset(app.root, app.config, task))
             elif path == '/api/dataset/delete':
                 result = delete_dataset(app.root, data['dataset_id'])
+            elif path == '/api/session/import-delete':
+                result = app.import_delete(data['session_id'], data.get('signature'))
             elif path == '/api/session/delete':
-                result = app.delete_session(data['session_id'])
+                result = app.delete_session(data['session_id'], data.get('signature'))
             elif path == '/api/replay':
                 result = app.replay(data.get('session_id'))
             elif path == '/api/live':

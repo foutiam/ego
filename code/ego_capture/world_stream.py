@@ -4,7 +4,7 @@ import socket
 import time
 
 
-def serve(handler, world):
+def serve(handler, world, *, rate_hz=120):
     handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     handler.connection.settimeout(.5)
     handler.send_response(200)
@@ -21,9 +21,8 @@ def serve(handler, world):
             handler.wfile.write(('data: '+json.dumps(state, ensure_ascii=False, allow_nan=False,
                                                    separators=(',', ':'))+'\n\n').encode())
             handler.wfile.flush()
-            # 120 Hz maximum, always take the newest state after a slow write.
-            world.app.devices.stop.wait(max(0., 1/120-(time.monotonic()-started)))
-    except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            world.app.devices.stop.wait(max(0., 1/rate_hz-(time.monotonic()-started)))
+    except (ConnectionError, TimeoutError):
         pass
     finally:
         handler.close_connection = True

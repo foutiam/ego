@@ -8,53 +8,12 @@
   const touchGraph = $('contactTactileGraph');
   const chartInset = 8;
   const cameraNames = {cam0:'头戴 CAM 0', cam1:'头戴 CAM 1', exo1:'EXO 1', exo2:'EXO 2', exo3:'EXO 3'};
-  const phaseGuide = {
-    before: ['开始任务', '戴手套的手短促、有力地按一下相机能看清的物体，可由另一只手拿住。松开后点「开始任务」，也可直接开始。'],
-    task: ['结束任务', '正在录制正式任务。做完后点「结束任务」。'],
-    after: ['', '再按一下相机能看清的物体，然后停止并保存。也可直接保存。'],
-  };
-  const boundary = $('contactTaskBoundary');
-  let boundaryBusy = false;
   let generation = 0;
   let data = null;
   let identity = '';
   let enabledForSession = false;
   let saving = false;
   let touchMarked = false;
-
-  window.renderContactPhase = () => {
-    const supported = Boolean(state?.contact_calibration_supported);
-    const option = $('contactCalibrationOption');
-    option.hidden = !supported || Boolean(state?.recording);
-    $('contactCalibrationEnabled').disabled = recordStartPending;
-    $('liveRecordOptions').hidden = option.hidden;
-    const guide = phaseGuide[state?.recording?.contact_phase];
-    $('liveContactCalibration').hidden = !guide;
-    if (!guide) return;
-    const prompt = $('liveContactPrompt');
-    if (prompt.textContent !== guide[1]) prompt.textContent = guide[1];
-    if (boundary.textContent !== guide[0]) boundary.textContent = guide[0];
-    boundary.hidden = !guide[0];
-    boundary.disabled = boundaryBusy;
-  };
-
-  boundary.onclick = async () => {
-    const rec = state?.recording;
-    const actions = {before:'start', task:'end'};
-    const action = actions[rec?.contact_phase];
-    if (!action || boundaryBusy) return;
-    boundaryBusy = true;
-    window.renderContactPhase();
-    try {
-      const result = await post('/api/record/task-boundary', {session_id: rec.session_id, action});
-      if (state?.recording?.session_id === rec.session_id) state.recording.contact_phase = result.phase;
-    } catch (error) {
-      toast(error.message);
-    } finally {
-      boundaryBusy = false;
-      window.renderContactPhase();
-    }
-  };
 
   function showStatus(message = '') {
     status.textContent = message;
@@ -245,6 +204,7 @@
       const result = await api('/api/contact-calibration?' + new URLSearchParams({id,part,cam}));
       if (token !== generation) return;
       data = result;
+      showPosthoc(Boolean(data.posthoc), data.windows?.[part]);
       const cameras = data.cameras || ['cam0','cam1'];
       cameraSelect.replaceChildren(...cameras.map(role => new Option(cameraNames[role], role)));
       cameraSelect.value = cameras.includes(cam) ? cam : cameras[0];
@@ -319,6 +279,32 @@
     }
   }
 
+  // 事后校准 (recordings without task-boundary calibration): two chosen contact moments instead of before/after.
+  const partLabels = {before: ['任务前', '第一处'], after: ['任务后', '第二处']};
+  function showPosthoc(posthoc, window) {
+    $('contactPosthoc').hidden = !posthoc;
+    $('contactReviewTitle').textContent = posthoc ? '视触复核 · 事后校准' : '视触复核';
+    for (const input of parts) {
+      const span = input.parentElement.querySelector('span');
+      if (span?.firstChild) span.firstChild.textContent = partLabels[input.value][posthoc ? 1 : 0];
+    }
+    if (posthoc && window) $('contactPosthocTime').value = ((window[0] + window[1]) / 2).toFixed(1);
+  }
+  $('contactPosthocPrepare').onclick = async () => {
+    const session_id = $('calibSyncSession').value, center = Number($('contactPosthocTime').value);
+    if (!session_id || !Number.isFinite(center)) { showStatus('请输入这一处接触的大致时刻（秒）'); return; }
+    const button = $('contactPosthocPrepare');
+    button.disabled = true;
+    showStatus('正在解码这一处前后 1 秒的双目画面…');
+    try {
+      await post('/api/contact-calibration/posthoc-window', {session_id, part: currentPart(), center_s: center});
+      await load({force: true});
+    } catch (error) {
+      showStatus(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
   window.refreshContactCalibration = (options) => load(options);
   $('calibSyncSession').addEventListener('change', () => load());
   $('contactReviewParts').onchange = cameraSelect.onchange = () => load();

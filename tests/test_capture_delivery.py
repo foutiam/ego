@@ -4,7 +4,6 @@ from pathlib import Path
 import shutil
 import sys
 from fractions import Fraction
-from types import SimpleNamespace
 
 import av
 import cv2
@@ -163,10 +162,11 @@ def make_automatic_fixture(folder):
                 image=f'cam0/{index}.jpg', image1=f'cam1/{index}.jpg', stereo_delta_ms=0.))+'\n')
 
 
-def test_automatic_qr_on_recording_queue(tmp_path):
+def test_automatic_qr_after_manually_starting_qc(tmp_path):
     import time
     from ego_capture.application import Application
     from workflow_capture_inputs import capture_inputs
+    from workflow_segments import Segment
 
     settings = Path(__file__).resolve().parents[1]/'configs'/'ego-capture.example.json'
     config = tmp_path/'capture.json'
@@ -174,8 +174,9 @@ def test_automatic_qr_on_recording_queue(tmp_path):
     folder = tmp_path/'recordings'/'sessions'/'auto-qr-test'
     make_automatic_fixture(folder)
     app = Application(config, standalone=True, connect_devices=False)
-    # The same queued path runs on stop and resumes already saved work at startup.
-    app.dispatch_recording_qc()
+    assert app.job is None
+    assert app.automatic_alignment(folder) is None
+    app.start_quality_control(folder.name)
     deadline = time.monotonic() + 90
     while app.job['status'] == 'running' and time.monotonic() < deadline:
         time.sleep(.05)
@@ -185,8 +186,8 @@ def test_automatic_qr_on_recording_queue(tmp_path):
     assert [row['status'] for row in report['outcomes']] == ['offset_and_drift']*3+['host_receipt']
     assert all(25 < model['anchors'][0]['host_mono_s']-100 < 45 for model in report['cameras'])
     assert app.list_sessions()[0]['qr_alignment']['expected_cameras'] == 4
-    segment = SimpleNamespace(session=folder, recording_id=folder.name,
-                              row={'start_s':26.,'end_s':30.}, identity=lambda:{})
+    segment = Segment(key='seg-auto-qr', recording_id=folder.name, segment_id='auto-qr',
+                      revision='v1', session=folder, row={'start_s':26.,'end_s':30.}, legacy=False)
     result = capture_inputs(segment, project=tmp_path)
     assert result['alignment']['cameraAnchor'] == 'cam0_qr_clock'
     assert 'derived/qr-auto-sync.json' in result['files']
@@ -214,6 +215,6 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as folder:
         test_fixed_exo_2_and_3(Path(folder))
     with tempfile.TemporaryDirectory() as folder:
-        test_automatic_qr_on_recording_queue(Path(folder))
+        test_automatic_qr_after_manually_starting_qc(Path(folder))
     test_continuously_visible_clock_estimates_drift()
     print('PASS: EXO calibration, automatic middle-of-take QR, partial fallback and workflow 01')

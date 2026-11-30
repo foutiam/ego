@@ -31,6 +31,7 @@ from visuotactile.storage import dump_json
 
 BOARD = {'id': 'ego-charuco-8x5-25mm-v1', 'width': 8, 'height': 5,
          'square_m': .025, 'marker_m': .018}
+BOARD_SQUARE_RANGE_MM = (5, 100)
 PROFILE = 'ego-exo-calibration-v1'
 SESSION = 'ego-exo-session-v1'
 MAX_VIEWS = 40
@@ -39,10 +40,15 @@ MAX_RMS_PX = 3.
 ROLE = re.compile(r'exo-[1-9][0-9]?')
 
 
+def validate_board_square(square_mm):
+    minimum, maximum = BOARD_SQUARE_RANGE_MM
+    if type(square_mm) not in (float, int) or not minimum <= square_mm <= maximum:
+        raise ValueError(f'请输入标定板的实测格长（{minimum}–{maximum} mm）')
+    return float(square_mm)
+
+
 def _board(square_mm=25.):
-    size = float(square_mm) / 1000
-    if not np.isfinite(size) or not .015 <= size <= .040:
-        raise ValueError('请输入标定板的实测格长（15–40 mm）')
+    size = validate_board_square(square_mm) / 1000
     dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
     return cv2.aruco.CharucoBoard((BOARD['width'], BOARD['height']), size,
                                  size * BOARD['marker_m'] / BOARD['square_m'], dictionary)
@@ -299,6 +305,27 @@ def _session_time(clock, origin_host_s, source_s):
             + clock['scale'] * (source_s - clock['source_origin_s']))
 
 
+def table_pose_from_image(pixels, lens, board, detector):
+    corners, ids, _, _ = detector.detectBoard(pixels)
+    if ids is not None and len(ids) >= 10 and not board.checkCharucoCornersCollinear(ids):
+        obj, img = board.matchImagePoints(corners, ids)
+        obj, img = obj.reshape(-1, 3), img.reshape(-1, 2)
+        camera = np.asarray(lens['K'], float).reshape(3, 3)
+        scale = np.diag([pixels.shape[1]/lens['width'], pixels.shape[0]/lens['height'], 1.])
+        camera = scale @ camera
+        distortion = np.asarray(lens['D'], float)
+        keep = np.arange(len(obj)) % 4 != 3
+        try:
+            rv, tv = _fit_pose(obj[keep],img[keep],camera,distortion,'fisheye')
+            error = _errors(obj[~keep],img[~keep],rv,tv,camera,distortion,'fisheye')
+            rms = float(np.sqrt(np.mean(error ** 2)))
+            if np.isfinite(rms) and rms <= MAX_RMS_PX:
+                return dict(R_camera_from_table=cv2.Rodrigues(rv)[0].tolist(), t_camera_from_table_m=tv.ravel().tolist(), holdout_rms_px=rms)
+        except (ValueError, cv2.error):
+            pass
+    return None
+
+
 def _ego_timeline(folder, destination, clocks, start_host_s, square_mm, *, spatial=True):
     """Map each exposure to the station clock and solve the moving camera where visible."""
     report = json.loads((folder / 'calibration.json').read_text(encoding='utf-8-sig'))
@@ -326,27 +353,10 @@ def _ego_timeline(folder, destination, clocks, start_host_s, square_mm, *, spati
                 image = folder / entry['image']
                 pixels = cv2.imdecode(np.fromfile(image,dtype=np.uint8),cv2.IMREAD_GRAYSCALE) if image.is_file() else None
                 if pixels is not None:
-                    corners, ids, _, _ = detector.detectBoard(pixels)
-                    if ids is not None and len(ids) >= 10 and not board.checkCharucoCornersCollinear(ids):
-                        obj, img = board.matchImagePoints(corners, ids)
-                        obj, img = obj.reshape(-1, 3), img.reshape(-1, 2)
-                        camera = np.asarray(lens['K'], float).reshape(3, 3)
-                        scale = np.diag([pixels.shape[1]/lens['width'], pixels.shape[0]/lens['height'], 1.])
-                        camera = scale @ camera
-                        distortion = np.asarray(lens['D'], float)
-                        keep = np.arange(len(obj)) % 4 != 3
-                        try:
-                            rv, tv = _fit_pose(obj[keep],img[keep],camera,distortion,'fisheye')
-                            error = _errors(obj[~keep],img[~keep],rv,tv,camera,distortion,'fisheye')
-                            rms = float(np.sqrt(np.mean(error ** 2)))
-                            if np.isfinite(rms) and rms <= MAX_RMS_PX:
-                                entry.update(table_pose_status='board_supported',
-                                             table_pose=dict(R_camera_from_table=cv2.Rodrigues(rv)[0].tolist(),
-                                                             t_camera_from_table_m=tv.ravel().tolist(),
-                                                             holdout_rms_px=rms))
-                                counts[eye]['table_pose_frames'] += 1
-                        except (ValueError, cv2.error):
-                            pass
+                    pose = table_pose_from_image(pixels, lens, board, detector)
+                    if pose is not None:
+                        entry.update(table_pose_status='board_supported', table_pose=pose)
+                        counts[eye]['table_pose_frames'] += 1
             handle.write(json.dumps(entry, allow_nan=False) + '\n')
     return counts
 

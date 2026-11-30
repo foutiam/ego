@@ -1,363 +1,310 @@
-/* One continuous recording with named, independent interaction attempts. */
+/* Operator-marked behaviors on the continuous recording clock. */
 'use strict';
 (() => {
-  const element = id => document.getElementById(id);
-  const outcomes = [['', '待标注'], ['success', '成功'], ['failed', '失败'], ['incomplete', '未完成']];
-  const olderTaskTitles = {miss:'首次未夹住', adjust:'调整', abort:'失败或放弃'};
-  let recipe = null, manifest = null, recording = false;
-  let busy = false, polling = false, countdown = null, countdownTimer = null;
-  let elapsed = 0, lastUpdate = Date.now(), remembered = null, savedTimelines = [];
-  let selectedId = null, lastDeleted = null, signature = '', taskSignature = '';
+  const el = id => document.getElementById(id);
+  const presets = [
+    ['正常', 'normal', 'normal'], ['抓取', 'grasp', 'attempt'],
+    ['搬运', 'carry', 'attempt'], ['放置', 'place', 'attempt'],
+    ['物体交互', 'attempt', 'attempt'], ['空场参考', 'reference', 'reference'],
+    ['掌姿参考', 'hand_identity', 'hand_identity'], ['同步参考', 'sync', 'sync']
+  ];
+  const drafts = [];
+  let session = null, manifest = null, ready = false, busy = false, polling = false;
+  let version = 0, drag = null, pastSignature = '', notice = '';
 
-  function node(tag, text, classes) {
-    const control = document.createElement(tag);
-    if (text) control.textContent = text;
-    if (classes) control.className = classes;
-    if (tag === 'button') control.type = 'button';
-    return control;
+  function node(tag, text, className) {
+    const item = document.createElement(tag);
+    if (text) item.textContent = text;
+    if (className) item.className = className;
+    if (tag === 'button') item.type = 'button';
+    return item;
   }
-  function labeled(label, control) {
-    const container = node('label', label);
-    container.append(control);
-    return container;
+  const entries = () => manifest?.segments || [];
+  const active = () => entries().find(row => row.id === manifest.active_id);
+  const nameOf = row => row.label || row.key;
+  const clock = t => Number.isFinite(t) ? t.toFixed(2) + ' s' : '—';
+  function interval(row) {
+    return clock(row.start_s) + ' – ' + (row.status === 'recording' ? '进行中' : clock(row.end_s));
   }
-  function labelInput() {
-    const input = node('input');
-    input.type = 'text';
-    input.maxLength = 64;
-    return input;
-  }
-
-  const segmentType = node('select');
-  const nextLabel = labelInput();
-  nextLabel.placeholder = '例如 侧面夹取';
-  const toggleAttempt = node('button', '录制分项', 'small primary');
-  toggleAttempt.disabled = true;
-  const controls = element('guidedGroups');
-  controls.classList.add('toolbar');
-  controls.replaceChildren(labeled('分项类型', segmentType), labeled('片段标签（可选）', nextLabel), toggleAttempt);
-
-  const active = () => manifest?.segments.find(segment => segment.id === manifest.active_id);
-  const completed = () => manifest?.segments.filter(segment => segment.status === 'recorded' && !segment.deleted) ?? [];
-  const currentTime = () => elapsed + (recording ? (Date.now() - lastUpdate) / 1000 : 0);
-  const titleFor = taskId => recipe?.tasks.find(task => task.id === taskId)?.title || olderTaskTitles[taskId] || taskId;
-  const displayLabel = entry => entry.label || titleFor(entry.task_id);
-  const displayOutcome = value => outcomes.find(([id]) => id === value)?.[1] || '待标注';
-
-  function remember(id) {
-    remembered = id;
-  }
-  function apply(result) {
-    recipe = result.recipe;
-    manifest = result.manifest;
-    recording = result.recording;
-    elapsed = result.elapsed_s || 0;
-    lastUpdate = Date.now();
-    if (manifest) remember(manifest.session_id);
-    render();
-  }
-  function message(text, error = false) {
-    element('guidedStatus').textContent = text;
-    element('guidedStatus').classList.toggle('error', error);
-  }
-  function renderSavedTimelines() {
-    const source = element('guidedSource');
-    source.disabled = recording || busy || Boolean(countdown);
-    const rows = new Map(savedTimelines.map(row => [row.session_id, row.object_id]));
-    if (manifest && !rows.has(manifest.session_id)) rows.set(manifest.session_id, manifest.profile?.object_id);
-    const key = JSON.stringify([...rows]);
-    if (source.dataset.options !== key) {
-      source.replaceChildren(new Option('新建时间轴', ''));
-      for (const [id, objectId] of rows) source.add(new Option([id, objectId].filter(Boolean).join(' · '), id));
-      source.dataset.options = key;
+  function suggest(prefix) {
+    const names = [...entries().map(nameOf), ...drafts.map(draft => draft.input.value.trim())];
+    let next = 1;
+    for (const name of names) {
+      const match = /^(.*?)[\s_-]+(\d+)$/.exec(name);
+      if (match && match[1].toLowerCase() === prefix.toLowerCase()) next = Math.max(next, Number(match[2]) + 1);
     }
-    source.value = manifest?.session_id || '';
+    return prefix + ' ' + String(next).padStart(2, '0');
   }
-  function renderSelection() {
-    const rows = element('guidedRows');
-    rows.replaceChildren();
-    const selected = completed().find(entry => entry.id === selectedId);
-    element('guidedSelected').textContent = selected
-      ? displayLabel(selected) + ' · ' + selected.start_s.toFixed(2) + '–' + selected.end_s.toFixed(2) + ' s'
-      : '';
-    element('guidedReview').hidden = !selected;
-    element('guidedReview').disabled = !selected || recording || busy;
-    if (!selected) return;
-
-    const form = node('form', '', 'toolbar guided-annotation');
-    const label = labelInput();
-    label.value = selected.label || '';
-    label.placeholder = titleFor(selected.task_id);
-    const outcome = node('select');
-    for (const [id,text] of outcomes) outcome.add(new Option(text, id));
-    outcome.value = selected.operator_outcome || '';
-    const save = node('button', '保存标签', 'small');
-    save.type = 'submit';
-    save.disabled = busy || Boolean(active());
-    form.onsubmit = async event => {
-      event.preventDefault();
-      if (busy || active()) return;
-      save.disabled = true;
-      try {
-        await updateSegment('/api/guided/annotate', selected,
-          {label:label.value.trim(), outcome:outcome.value}, '已保存此分项的标签和结果。');
-      } catch (_) {
-        save.disabled = false;
+  function saveDrafts() {
+    if (!session) return;
+    try {
+      sessionStorage.setItem('behavior-drafts:' + session, JSON.stringify(drafts.map(d => [d.task, d.input.value])));
+    } catch (_) { /* Drafts remain available in this tab. */ }
+  }
+  function follow(cell) {
+    const track = el('behaviorTrack');
+    const end = cell.getBoundingClientRect().right - track.getBoundingClientRect().right;
+    if (end > 0) track.scrollLeft += end + 4;
+  }
+  function removeDraft(draft) {
+    drafts.splice(drafts.indexOf(draft), 1);
+    draft.cell.remove();
+    saveDrafts();
+  }
+  function draggable(item, source) {
+    item.draggable = true;
+    item.addEventListener('dragstart', event => {
+      drag = {source, session};
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', item.textContent);
+    });
+    item.addEventListener('dragend', () => { drag = null; el('behaviorDrop').classList.remove('over'); });
+  }
+  function addDraft(task, label, focus = false) {
+    const cell = node('div', '', 'behavior-cell behavior-draft');
+    const field = node('label', '待开始 · 段名');
+    const input = node('input');
+    input.maxLength = 64;
+    input.placeholder = '输入行为 ID';
+    input.value = label;
+    field.append(input);
+    const actions = node('div', '', 'toolbar');
+    const start = node('button', '开始本段', 'small');
+    const remove = node('button', '移除', 'small quiet');
+    actions.append(start, remove);
+    cell.append(field, actions);
+    const draft = {task, input, start, remove, cell};
+    drafts.push(draft);
+    el('behaviorDrafts').append(cell);
+    start.onclick = () => mark(draft);
+    remove.onclick = () => { removeDraft(draft); render(); };
+    input.oninput = () => { notice = ''; saveDrafts(); render(); };
+    input.onkeydown = event => {
+      if (event.key === 'Enter' && !event.isComposing && !event.repeat) {
+        event.preventDefault();
+        if (!start.disabled) mark(draft);
       }
     };
-    const remove = node('button', '移除片段', 'small quiet');
-    remove.disabled = save.disabled;
-    remove.onclick = async () => {
-      try {
-        await updateSegment('/api/guided/select', selected, {deleted:true}, '已从时间轴移除片段。');
-        lastDeleted = selected.id;
-        selectedId = null;
-        render();
-      } catch (_) { /* Keep the selected attempt when saving fails. */ }
-    };
-    form.append(labeled('片段标签', label), labeled('结果标注', outcome), save, remove);
-    rows.append(form);
+    draggable(cell, draft);
+    render();
+    follow(cell);
+    if (focus) input.focus({preventScroll:true});
+    return draft;
   }
+  for (const preset of presets) {
+    const button = node('button', '＋ ' + preset[0], 'small');
+    button.title = '添加' + preset[0] + '分段';
+    button.onclick = () => { addDraft(preset[2], suggest(preset[1])); saveDrafts(); };
+    draggable(button, preset);
+    el('behaviorPresets').append(button);
+  }
+  const custom = node('button', '＋ 自定义', 'small custom');
+  custom.onclick = () => { addDraft('attempt', '', true); saveDrafts(); };
+  el('behaviorPresets').append(custom);
+  const drop = el('behaviorDrop');
+  drop.ondragover = event => {
+    if (drag && drag.session === session && session && ready && !busy) {
+      event.preventDefault();
+      drop.classList.add('over');
+    }
+  };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = event => {
+    event.preventDefault();
+    drop.classList.remove('over');
+    if (!drag || drag.session !== session || !session || !ready || busy) return;
+    const source = drag.source;
+    drag = null;
+    const draft = Array.isArray(source) ? addDraft(source[2], suggest(source[1])) : source;
+    if (drafts.includes(draft)) mark(draft);
+  };
+
   function render() {
-    renderSavedTimelines();
-    if (!recipe) return;
-    const running = active(), done = completed(), locked = Boolean(manifest);
-    const plan = JSON.stringify(recipe.tasks);
-    if (plan !== taskSignature) {
-      segmentType.replaceChildren(...recipe.tasks.map(task => new Option(task.title, task.id)));
-      taskSignature = plan;
+    const rows = entries().filter(row => !row.deleted);
+    const current = active();
+    const blocked = !session || !ready || busy || recordStartPending || recordStopPending;
+    const signature = JSON.stringify(rows.map(r => [r.id,r.status,r.label,r.start_s,r.end_s]));
+    if (signature !== pastSignature) {
+      pastSignature = signature;
+      const cells = rows.map(row => {
+        const running = row.status === 'recording';
+        const cell = node('div', '', 'behavior-cell' + (running ? ' active' : ''));
+        cell.append(node('strong', nameOf(row)), node('small', interval(row)));
+        if (running) {
+          const end = node('button', '结束本段', 'small');
+          end.onclick = () => mark(null);
+          cell.append(end);
+        }
+        return cell;
+      });
+      el('behaviorPast').replaceChildren(...cells);
+      if (cells.length && current) follow(cells[cells.length - 1]);
     }
-    segmentType.disabled = Boolean(countdown || running || busy || (locked && !recording));
-    nextLabel.disabled = segmentType.disabled;
-    toggleAttempt.disabled = busy || (locked && !recording) ||
-      (!running && !countdown && !locked && !element('objectId').value.trim());
-    toggleAttempt.textContent = countdown ? '取消准备' : running ? '结束分项' : '录制分项';
-    element('guidedProgress').textContent = '已记录 ' + done.length + ' 段';
-    element('guidedFinish').disabled = busy || !recording || Boolean(countdown);
-    element('guidedNew').disabled = busy || recording || Boolean(countdown) || !locked;
-    element('guidedUndo').classList.toggle('hidden', !lastDeleted);
-    element('guidedUndo').disabled = busy || Boolean(running || countdown);
-    element('guidedObjectHint').textContent = locked
-      ? '交互物体 ' + manifest.profile.object_id + ' · ' + (recording ? '连续录制中' : '已保存')
-      : '使用上方的物体编号、场景和数据划分。';
-    const legacyObject = element('guidedObjectSelect');
-    if (legacyObject) legacyObject.closest('.guided-object').hidden = true;
-    element('guidedSession').textContent = locked ? '会话 ' + manifest.session_id : '';
-    const nextSignature = JSON.stringify([manifest, selectedId, busy]);
-    if (signature !== nextSignature) {
-      signature = nextSignature;
-      const timeline = element('guidedTimeline');
-      timeline.replaceChildren(...done.map(entry => {
-        const item = node('button', displayLabel(entry) + ' · ' + entry.start_s.toFixed(1) + '–'
-          + entry.end_s.toFixed(1) + ' s · ' + displayOutcome(entry.operator_outcome), 'guided-interval');
-        item.dataset.slotKey = entry.key;
-        item.setAttribute('aria-pressed', String(selectedId === entry.id));
-        item.onclick = () => { selectedId = entry.id; render(); };
-        return item;
-      }));
-      renderSelection();
+    const end = el('behaviorPast').querySelector('button');
+    if (end) end.disabled = blocked;
+    for (const draft of drafts) {
+      draft.start.disabled = blocked || !draft.input.value.trim();
+      draft.input.disabled = draft.remove.disabled = busy;
     }
-    if (!busy && !countdown && running) {
-      message('录制中 · ' + displayLabel(running) + ' · '
-        + Math.max(0, currentTime() - running.start_s).toFixed(1) + ' 秒');
-    }
+    drop.hidden = !session;
+    el('guidedProgress').textContent = rows.length ? '已结束 ' + rows.filter(r => r.status === 'recorded').length + ' 段' : '';
+    const status = el('guidedStatus');
+    status.classList.toggle('error', Boolean(notice));
+    const text = notice || (current ? '当前行为 · ' + nameOf(current) :
+      session ? (ready ? '录制中 · 等待开始段落' : '正在读取当前分段…') : drafts.length ? '录制开始后可标记段落' : '');
+    if (status.textContent !== text) status.textContent = text;
   }
-  function clearCountdown() {
-    clearInterval(countdownTimer);
-    countdownTimer = null;
-    countdown = null;
-  }
-  function cancelCountdown() {
-    clearCountdown();
-    message('已取消准备。');
-    render();
-  }
-  async function startAttempt(request) {
-    clearCountdown();
-    busy = true;
-    render();
-    message('正在开始分项…');
-    try {
-      apply(await post('/api/guided/begin', request));
-      selectedId = null;
-    } catch (error) {
-      await recoverState();
-      if (!active()) message(error.message, true);
-    } finally {
-      busy = false;
-      render();
-    }
-  }
-  async function endAttempt() {
-    const entry = active();
-    if (!entry || busy) return;
-    busy = true;
-    render();
-    try {
-      apply(await post('/api/guided/end', {session_id:manifest.session_id, segment_id:entry.id}));
-      selectedId = entry.id;
-      message('分项已结束。可以标注这一段，或继续录制下一段。');
-    } catch (error) {
-      message(error.message, true);
-    } finally {
-      busy = false;
-      render();
-    }
-  }
-  function prepareAttempt() {
-    if (busy) return;
-    if (countdown) { cancelCountdown(); return; }
-    if (active()) { endAttempt(); return; }
-    if (manifest && !recording) return;
-    const taskId = segmentType.value;
-    const previous = manifest?.segments.filter(segment => segment.task_id === taskId) || [];
-    const number = 1 + Math.max(0, ...previous.map(segment => segment.number));
-    if (number > 200) {
-      message('该分项类型已达到 200 段。请保存后新建时间轴。', true);
-      return;
-    }
-    const request = {
-      mode:'interaction', task_id:taskId, number, label:nextLabel.value.trim(),
-      session_id:manifest?.session_id, scene_id:element('sceneId').value,
-      object_id:manifest?.profile.object_id || element('objectId').value.trim(),
-      material:element('material').value, split:element('split').value
-    };
-    if (!request.object_id) { message('请填写交互物体编号。', true); return; }
-    countdown = {seconds:recipe.countdown_seconds || 3, request};
-    const update = () => message('准备 ' + (request.label || titleFor(taskId)) + ' · ' + countdown.seconds + ' 秒后开始');
-    update();
-    render();
-    countdownTimer = setInterval(() => {
-      if (--countdown.seconds === 0) startAttempt(request);
-      else update();
-    }, 1000);
-  }
-  async function updateSegment(path, entry, fields, success) {
-    if (busy || active()) return;
-    busy = true;
-    try {
-      apply(await post(path, {session_id:manifest.session_id, segment_id:entry.id, ...fields}));
-      message(success);
-    } catch (error) {
-      message(error.message, true);
-      throw error;
-    } finally {
-      busy = false;
-      render();
-    }
-  }
-  async function finish() {
-    if (busy || !manifest || !recording) return;
-    clearCountdown();
-    busy = true;
-    render();
-    message('正在保存整条时间轴…');
-    try {
-      apply(await post('/api/guided/finish', {session_id:manifest.session_id}));
-      notifyEgoCaptureUpdated();
-      message('时间轴已保存。');
-      await loadSessions();
-      await openIntake(manifest.session_id);
-    } catch (error) {
-      message(error.message, true);
-    } finally {
-      busy = false;
-      render();
-    }
-  }
-  function newTimeline() {
-    if (recording || busy || countdown) return;
-    manifest = null;
-    selectedId = null;
-    lastDeleted = null;
-    remember(null);
-    nextLabel.value = '';
-    message('可连续录制同一物体的多个分项，每段可单独标注。');
-    render();
-  }
-  async function recoverState() {
-    try { apply(await api('/api/guided' + (remembered ? '?id=' + encodeURIComponent(remembered) : ''))); }
-    catch (_) { /* Keep the previous state when the connection drops. */ }
+  function accept(result) {
+    ready = Boolean(result.recording && result.session_id === session);
+    manifest = ready ? result.manifest : null;
   }
   async function poll() {
-    if (polling || busy || countdown) return;
+    if (!session || polling || busy) return;
+    const id = session, before = version;
     polling = true;
-    const requested = remembered;
     try {
-      const result = await api('/api/guided' + (requested ? '?id=' + encodeURIComponent(requested) : ''));
-      if (!busy && remembered === requested) {
-        const first = !recipe;
-        apply(result);
-        if (first && !active()) message('可连续录制同一物体的多个分项，每段可单独标注。');
+      const result = await api('/api/guided?id=' + encodeURIComponent(id));
+      if (id === session && before === version) {
+        if (!ready) notice = '';
+        accept(result);
+        render();
       }
     } catch (error) {
-      if (remembered && !recipe) {
-        remember(null);
-        await recoverState();
-        if (recipe) { message('可开始新的分项录制。'); return; }
-      }
-      message('无法读取分项录制 · ' + error.message, true);
+      if (id === session && before === version) { ready = false; notice = error.message; render(); }
     } finally {
       polling = false;
     }
   }
-
-  toggleAttempt.onclick = prepareAttempt;
-  element('objectId').addEventListener('input', () => render());
-  element('guidedSource').onchange = async event => {
-    const id = event.target.value;
-    if (!id) { newTimeline(); return; }
-    busy = true;
-    selectedId = null;
-    lastDeleted = null;
-    render();
+  async function mark(draft) {
+    if (busy || !ready || !session || recordStopPending || recordStartPending) return;
+    const id = session, current = active();
+    const label = draft?.input.value.trim();
+    if (draft && !label) { draft.input.focus(); return; }
+    if (draft && entries().some(row => !row.deleted && nameOf(row) === label)) {
+      notice = '本次录制已有这个行为 ID，请修改后再开始。';
+      render(); draft.input.focus(); return;
+    }
+    if (!draft && !current) return;
+    let request = {session_id:id};
+    if (draft) {
+      const previous = entries().filter(r => r.task_id === draft.task);
+      Object.assign(request, {mode:'interaction', task_id:draft.task, number:1 + Math.max(0, ...previous.map(r => r.number)),
+        label, previous_segment_id:current?.id});
+    } else {
+      request.segment_id = current.id;
+    }
+    version++;
+    busy = true; notice = ''; render();
     try {
-      apply(await api('/api/guided?id=' + encodeURIComponent(id)));
-      message('已打开保存的时间轴。');
+      const result = await post(draft ? '/api/guided/begin' : '/api/guided/end', request);
+      if (session !== id) return;
+      accept(result);
+      if (draft && active()?.label === label) removeDraft(draft);
+      else if (draft) notice = '当前段落已变更，请核对后再开始。';
     } catch (error) {
-      message(error.message, true);
+      if (id === session) { ready = false; notice = error.message; }
     } finally {
       busy = false;
-      render();
+      if (session === id) render();
+      if (!ready) poll();
     }
-  };
-  element('guidedReview').onclick = () => {
-    const selected = completed().find(entry => entry.id === selectedId);
-    if (selected && !recording) window.openCaptureSegment?.(manifest.session_id, selected.key);
-  };
-  element('guidedFinish').onclick = finish;
-  element('guidedNew').onclick = newTimeline;
-  element('guidedUndo').onclick = async () => {
-    if (!lastDeleted || busy || active()) return;
-    try {
-      await updateSegment('/api/guided/select', {id:lastDeleted}, {deleted:false}, '已恢复片段。');
-      lastDeleted = null;
-      render();
-    } catch (_) { /* The removed segment remains available to restore. */ }
-  };
-  document.addEventListener('keydown', event => {
-    if (event.repeat || event.isComposing || !element('live').classList.contains('active')) return;
-    if (event.key === 'Escape' && countdown) {
-      event.preventDefault();
-      cancelCountdown();
-    } else if (event.key === 'Enter' && active() &&
-        !event.target.closest('input,select,textarea,button,[contenteditable=true]')) {
-      event.preventDefault();
-      endAttempt();
+  }
+  function syncRecorder(id) {
+    id = id || null;
+    if (session !== id) {
+      const previous = session;
+      if (previous) {
+        el('behaviorDrafts').replaceChildren(); drafts.length = 0;
+        try { sessionStorage.removeItem('behavior-drafts:' + previous); } catch (_) {}
+      }
+      session = id; version++; manifest = null; ready = false; notice = '';
+      if (id) {
+        try {
+          const saved = JSON.parse(sessionStorage.getItem('behavior-drafts:' + id) || '[]');
+          if (!drafts.length && Array.isArray(saved)) {
+            for (const item of saved) {
+              if (Array.isArray(item) && item.length === 2 && item.every(v => typeof v === 'string')) addDraft(...item);
+            }
+          }
+        } catch (_) {}
+        saveDrafts();
+        poll();
+      }
     }
-  }, true);
+    render();
+  }
   window.addEventListener('beforeunload', event => {
-    if (countdown) clearCountdown();
-    if (recording) { event.preventDefault(); event.returnValue = ''; }
+    if (session) { event.preventDefault(); event.returnValue = ''; }
   });
-  window.guidedCapture = {
-    finish,
-    ownsRecording: () => recording,
-    setSessions(rows) {
-      savedTimelines = rows.filter(row => row.guided_capture?.file === 'guided-capture.json');
-      renderSavedTimelines();
+
+  let archiveId = null, archiveRows = [], selected = null, removed = null, archiveVersion = 0;
+  function renderArchive() {
+    const rows = archiveRows.filter(r => !r.deleted);
+    el('behaviorArchive').hidden = !rows.length && !removed && !el('archiveStatus').textContent;
+    el('behaviorArchiveTitle').textContent = '本次录制的行为分段 · ' + rows.length + ' 段';
+    el('archiveUndo').hidden = !removed;
+    el('archiveCells').replaceChildren(...rows.map(row => {
+      const button = node('button', '', 'behavior-cell');
+      button.setAttribute('aria-pressed', String(row.id === selected));
+      button.append(node('strong', nameOf(row)), node('small', interval(row)));
+      if (row.status === 'interrupted') button.append(node('small', '录制中断'));
+      button.onclick = () => {
+        selected = row.id;
+        renderArchive();
+        const index = reviewSegments.findIndex(item => item.guidedSegmentId === row.id);
+        if (reviewSessionId === archiveId && !el('reviewContent').hidden && index >= 0) {
+          el('reviewSegment').value = String(index);
+          chooseReviewSegment();
+        }
+      };
+      return button;
+    }));
+    const row = rows.find(r => r.id === selected && r.status === 'recorded');
+    el('archiveEdit').hidden = !row;
+    if (row) { el('archiveLabel').value = row.label || ''; el('archiveLabel').placeholder = row.key; el('archiveOutcome').value = row.operator_outcome || ''; }
+  }
+  async function openArchive(id) {
+    const run = ++archiveVersion;
+    if (archiveId !== id) {
+      selected = removed = null;
+      archiveRows = []; el('archiveStatus').textContent = ''; renderArchive();
     }
+    archiveId = id;
+    if (!id) return;
+    try {
+      const result = await api('/api/guided?id=' + encodeURIComponent(id));
+      if (run !== archiveVersion) return;
+      archiveRows = result.manifest?.segments || [];
+      el('archiveStatus').textContent = ''; renderArchive();
+    } catch (error) {
+      if (run === archiveVersion) { el('archiveStatus').textContent = error.message; renderArchive(); }
+    }
+  }
+  async function editArchive(action, rowId, data) {
+    if (!rowId || !archiveId || archiveId !== selectedSessionId) return;
+    const id = archiveId;
+    const form = el('archiveEdit');
+    if (form.dataset.saving) return;
+    form.dataset.saving = 'true';
+    try {
+      await post('/api/guided/' + action, {session_id:id, segment_id:rowId, ...data});
+      if (id !== archiveId || id !== selectedSessionId) return;
+      if (action === 'select') {
+        removed = data.deleted ? rowId : null;
+        selected = data.deleted ? null : rowId;
+      }
+      await loadSessionDetail(id);
+    } catch (error) {
+      if (id === archiveId) el('archiveStatus').textContent = error.message;
+    } finally { delete form.dataset.saving; }
+  }
+  el('archiveEdit').onsubmit = event => {
+    event.preventDefault();
+    editArchive('annotate', selected, {label:el('archiveLabel').value.trim(), outcome:el('archiveOutcome').value});
   };
-  poll();
+  el('archiveRemove').onclick = () => editArchive('select', selected, {deleted:true});
+  el('archiveUndo').onclick = () => editArchive('select', removed, {deleted:false});
+  window.guidedCapture = {syncRecorder, openArchive};
+  syncRecorder(state?.recording?.session_id);
   setInterval(poll, 1500);
 })();

@@ -17,16 +17,19 @@ function notifyEgoCaptureUpdated() {
 let TOKEN = '';
 let state = null;
 let sessions = [];
-let reviewFrames = [];
+let reviewFrames = [], reviewStereoCache = null;
 let reviewExoViews = [], reviewExoKey = '';
-let reviewTaskRange = null;
+let reviewTaskRange = null, reviewActiveRanges = [], reviewOperatorMarks = [];
+let reviewDraftSource = 'manual', reviewHasAutomatic = false;
 let reviewQuality = null;   // the selected session's QC block (contact candidates live here)
 let reviewSessionId = '';
 let reviewPlaying = false;
-let reviewTimer = null;
+let reviewTimer = null, reviewSeekTimer = null;
+let reviewFrameIndex = -1;
 let reviewPairGeneration = 0, reviewPlayRun = 0;
 let reviewSegments = [], pendingReviewSegment = null, selectedReviewRange = null;
 let reviewSetup = null, savedSetups = [], policyRequest = 0;
+let qcSyncRows = [];
 let qualitySessionId = '', qualityLoadGeneration = 0, intakeGeneration = 0, intakeStatus = null;
 let reviewDuration = 0, reviewTimeS = null, reviewFrameTimeS = null;
 let selectedSessionId = '';
@@ -74,7 +77,7 @@ function queueRecordedPressure(time, text) {
       const result = await api('/api/recorded-tactile?' + new URLSearchParams({id, time, hand}),
                                {signal:pressureController.signal});
       if (generation === pressureGeneration && result.sessionId === id && id === reviewSessionId &&
-          $('recordedPressureHand').value === hand && $('reviewAnnotations').open) paintRecordedPressure(result.sample);
+          $('recordedPressureHand').value === hand && reviewGloveOpen()) paintRecordedPressure(result.sample);
     } catch (error) {
       if (generation === pressureGeneration) paintRecordedPressure(null, error.message);
     }
@@ -106,11 +109,207 @@ async function loadImports() {
   }
 }
 function setupDescription(setup) {
+  const hs = setup?.head_stereo;
   return setup ? [
-    setup.camera_reported ? '有设备上报的相机参数' : '无设备上报的相机参数',
+    hs && !hs.error ? '双目使用工位标定 v' + hs.version
+      : setup.camera_reported ? '有设备上报的相机参数' : '无设备上报的相机参数',
     setup.touch_baseline ? '有录制时的触觉基线' : '无录制时的触觉基线',
-    setup.stereo_independently_verified ? '双目标定已有独立验证' : '双目标定未独立验证'
+    hs && !hs.error ? '双目标定已留出验证'
+      : setup.stereo_independently_verified ? '双目标定已有独立验证' : '双目标定未独立验证'
   ].join(' · ') : '该录制缺少随录标定。';
+}
+// 2026-11-30: the head-stereo binding (head_stereo_profiles, what 01 reads through effective_calibration) wins over
+// the device values in calibration.json; unbound recordings keep the device-reported rows.
+// 2026-11-30: the glove clock 01 delivers (glove-clock-station.json via glove_clock): touch on the glove receipt clock
+// with the station glove-vs-image offset, SDK hand shape on bridge_timestamp_sec minus the station filter lag.
+function renderGloveClock(clock) {
+  const index = qcSyncRows.findIndex(([label]) => label === '手套时间');
+  if (index < 0 || /没有可用|待整理/.test(qcSyncRows[index][1])) return;
+  const ms = value => Number.isFinite(value) ? (value > 0 ? '+' : '') + value + ' ms' : '—';
+  const pending = value => value ? '已确认' : '待确认';
+  qcSyncRows[index] = ['手套时间', clock.error ? '工位手套时钟读取失败 · ' + clock.error : [
+    '触觉按电脑接收时间，' + (clock.touchStatus === 'measured_negligible' ? '工位实测相对画面无稳定偏差' : '工位偏差 ' + ms(clock.touchOffsetMs))
+      + (Number.isFinite(clock.touchSigmaMs) ? '（±' + clock.touchSigmaMs + ' ms）' : '') + '，' + pending(clock.touchValidated),
+    'SDK 手形按 bridge 时间戳减工位滤波延迟 ' + ms(clock.sdkOffsetMs)
+      + (Number.isFinite(clock.recordingLagMs) ? '（本录制实测 ' + clock.recordingLagMs + ' ms）' : '') + '，' + pending(clock.sdkValidated)
+  ].join(' · ')];
+  renderFacts('qcSyncFacts', qcSyncRows);
+}
+// 2026-12-01: 「可修改参数」 -- per-recording square / board height / post-hoc time offset (accept or reject), kept as a
+// draft and applied together with 重新整理 (POST /api/session/parameters). In-page confirmation only.
+let qcParams = null, qcParamDraft = {}, qcParamSession = null;
+const PARAM_LABEL = {squareMm:'ChArUco 格长', boardAboveTableMm:'板面高出桌面', acceptPostHoc:'事后视触时间差',
+  overrideMs:'手动视触时间差', tapProfileVersion:'视触对时标定版本', timingProfileVersion:'手套时间档案版本', useRecordingTaps:'采用本录制的点按'};
+const MODEL_SOURCE = {recording_calibration:'录制时视触校准', post_hoc:'事后视触校准', station_default:'工位默认（待确认）',
+  tap_clock_profile:'工位对时标定', manual_override:'手动指定', recording_taps:'本录制的点按'};
+function paramShow(key, value) {
+  if (key === 'acceptPostHoc') return value ? '接受' : '不接受';
+  if (key === 'useRecordingTaps') return value ? '是' : '否';
+  if (key === 'tapProfileVersion' || key === 'timingProfileVersion') return value ? 'v' + value : '—';
+  if (key === 'overrideMs') return value === null || value === undefined ? '不指定' : value + ' ms';
+  return Number.isFinite(value) ? value + ' mm' : '—';
+}
+function paramCurrent(key) {
+  const tm = qcParams?.timeModel || {};
+  if (key === 'acceptPostHoc') return tm.acceptPostHoc !== false;
+  if (key === 'overrideMs') return tm.overrideMs ?? null;
+  if (key === 'useRecordingTaps') return Boolean(tm.useRecordingTaps);
+  if (key === 'tapProfileVersion') return tm.tapClockProfile?.version ?? null;
+  if (key === 'timingProfileVersion') return qcParams?.timingProfile ?? null;
+  return qcParams?.[key];
+}
+function renderParameters(params, id) {
+  qcParams = params || null; qcParamSession = id; qcParamDraft = {};
+  $('qcParamConfirm').hidden = true;
+  const root = $('qcParamFields');
+  if (!params) { root.replaceChildren(); $('qcParamStatus').textContent = ''; renderParamDiff(); return; }
+  const field = (label, control, note) => {
+    const row = document.createElement('label'); row.className = 'qc-param-row';
+    const name = document.createElement('span'); name.textContent = label;
+    row.append(name, control);
+    if (note) { const n = document.createElement('small'); n.className = 'muted'; n.textContent = note; row.append(n); }
+    return row;
+  };
+  const number = (key, value, step, disabled) => {
+    const input = document.createElement('input'); input.type = 'number'; input.step = step; input.min = 0;
+    input.max = key === 'squareMm' ? 100 : 50;
+    input.value = Number.isFinite(value) ? value : ''; input.disabled = Boolean(disabled);
+    input.addEventListener('input', () => {
+      const v = input.valueAsNumber;
+      if (!input.validity.valid || !Number.isFinite(v) || v === value) delete qcParamDraft[key]; else qcParamDraft[key] = v;
+      renderParamDiff();
+    });
+    return input;
+  };
+  const rows = [
+    field('ChArUco 格长（mm）', number('squareMm', params.squareMm, 0.01, !params.squareEditable),
+          params.squareEditable ? '来源：' + (params.squareSource || '录制') : '这条录制还没有固定的桌面世界系，整理一次后可改'),
+    field('板面高出桌面（mm）', number('boardAboveTableMm', params.boardAboveTableMm, 0.1),
+          '平铺的打印板填 0，iPad 当板子填它的厚度（约 5.9）'),
+  ];
+  const tm = params.timeModel || {};
+  const now = '当前：' + (MODEL_SOURCE[tm.source] || tm.source || '—') + (tm.source === 'tap_clock_profile' && tm.profileVersion ? ' v' + tm.profileVersion : '')
+    + (Number.isFinite(tm.offsetMs) ? ' · ' + tm.offsetMs + ' ms' : '') + (tm.pendingReviews?.length ? ' · 有未确认的复核' : '');
+  // 视触时间差 actually used, with a manual override (ms; empty = none) and a rebind to another 对时标定 version
+  const override = document.createElement('input'); override.type = 'number'; override.step = 0.1; override.min = -1000; override.max = 1000;
+  override.placeholder = '不指定'; override.value = Number.isFinite(tm.overrideMs) ? tm.overrideMs : '';
+  override.addEventListener('input', () => {
+    const v = override.value === '' ? null : override.valueAsNumber;
+    if (v !== null && !Number.isFinite(v)) return;
+    if (v === (tm.overrideMs ?? null)) delete qcParamDraft.overrideMs; else qcParamDraft.overrideMs = v;
+    renderParamDiff();
+  });
+  rows.push(field('视触时间差（手动，ms）', override, now + '。填写后以手动值为准（最高优先），清空则恢复自动'));
+  const unified = (params.timingProfiles || []).length > 0;
+  const versions = unified ? params.timingProfiles : (params.tapProfileVersions || []);
+  const profileKey = unified ? 'timingProfileVersion' : 'tapProfileVersion';
+  if (versions.length) {
+    const sel = document.createElement('select');
+    for (const v of versions) { const o = document.createElement('option'); o.value = String(v); o.textContent = 'v' + v; sel.append(o); }
+    const bound = unified ? params.timingProfile : tm.tapClockProfile?.version;
+    const hasLocal = versions.includes(bound) && (!unified || params.timingProfileLocal);
+    if (!hasLocal) {
+      const o = document.createElement('option'); o.value = '';
+      o.textContent = bound ? '录制携带 v' + bound : '保留录制原设置';
+      sel.prepend(o);
+    }
+    sel.value = hasLocal ? String(bound) : '';
+    sel.addEventListener('change', () => {
+      const v = sel.value ? Number(sel.value) : null;
+      if (!v || (hasLocal && v === bound)) delete qcParamDraft[profileKey]; else qcParamDraft[profileKey] = v;
+      renderParamDiff();
+    });
+    rows.push(field(unified ? '手套时间档案' : '视触对时标定', sel));
+  }
+  const check = tm.recordingTapCheck;
+  if (check && check.state === 'confirmed') {
+    const sel = document.createElement('select');
+    for (const [v, t] of [['false', '否（用上面的值）'], ['true', '是']]) { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.append(o); }
+    sel.value = String(Boolean(tm.useRecordingTaps));
+    sel.addEventListener('change', () => {
+      const v = sel.value === 'true';
+      if (v === Boolean(tm.useRecordingTaps)) delete qcParamDraft.useRecordingTaps; else qcParamDraft.useRecordingTaps = v;
+      renderParamDiff();
+    });
+    rows.push(field('采用本录制的点按 ' + check.offsetMs + ' ms', sel,
+      (check.warning ? '⚠ 与当前使用的值相差 ' + check.differsMs + ' ms（超过 20 ms），请确认用哪一个。' : '本录制开始/结束的点按算出的值，')
+      + '误差 ' + check.rmsMs + ' ms，采纳 ' + check.accepted + ' 次'));
+  }
+  if (Number.isFinite(tm.postHocCandidateMs)) {
+    const select = document.createElement('select');
+    for (const [v, t] of [['true', '接受（默认）'], ['false', '不接受']]) {
+      const o = document.createElement('option'); o.value = v; o.textContent = t; select.append(o);
+    }
+    select.value = String(tm.acceptPostHoc !== false);
+    select.addEventListener('change', () => {
+      const v = select.value === 'true';
+      if (v === (tm.acceptPostHoc !== false)) delete qcParamDraft.acceptPostHoc; else qcParamDraft.acceptPostHoc = v;
+      renderParamDiff();
+    });
+    rows.push(field('事后视触时间差 ' + tm.postHocCandidateMs + ' ms', select,
+                    now + '。录制本身给出非 0 值时以录制为准；否则默认采用已确认的事后校准'));
+  } else {
+    const span = document.createElement('span'); span.textContent = '没有已确认的事后校准';
+    rows.push(field('视触时间差', span, now));
+  }
+  const hs = params.headStereo;
+  const hsText = document.createElement('span');
+  hsText.textContent = hs && !hs.error ? '工位标定 v' + hs.version + (Number.isFinite(hs.baselineMm) ? ' · 基线 ' + hs.baselineMm.toFixed(2) + ' mm' : '')
+    : hs?.error ? '读取失败' : '设备上报（未绑定工位标定）';
+  rows.push(field('头戴双目标定', hsText, '改绑请在 00 设备与标定'));
+  root.replaceChildren(...rows);
+  $('qcParamStatus').textContent = '';
+  renderParamDiff();
+}
+function renderParamDiff() {
+  const keys = Object.keys(qcParamDraft);
+  $('qcParamDiff').textContent = keys.length ? '待应用：' + keys.map(k => PARAM_LABEL[k] + ' ' +
+    paramShow(k, paramCurrent(k)) + ' → ' + paramShow(k, qcParamDraft[k])).join('；') : '';
+  $('qcParamApply').disabled = !keys.length;
+  $('qcParamDiscard').disabled = !keys.length;
+}
+$('qcParamDiscard').addEventListener('click', () => { renderParameters(qcParams, qcParamSession); });
+$('qcParamApply').addEventListener('click', () => {
+  const id = qcParamSession, changes = {...qcParamDraft};
+  if (!id || !Object.keys(changes).length) return;
+  const box = $('qcParamConfirm');
+  const text = document.createElement('p');
+  text.textContent = '应用这些修改并重新整理这条录制？' + $('qcParamDiff').textContent.replace('待应用：', '') +
+    '。修改前会备份；整理只重写受影响的片段交付，已算的 02/03/04 结果会显示为过期（不会自动重算）。';
+  const yes = document.createElement('button'), no = document.createElement('button');
+  yes.type = no.type = 'button'; yes.className = no.className = 'small';
+  yes.textContent = '确认更改并重新整理'; no.textContent = '取消';
+  no.onclick = () => { box.hidden = true; };
+  yes.onclick = async () => {
+    box.hidden = true; $('qcParamApply').disabled = true;
+    try {
+      const out = await post('/api/session/parameters', {session_id:id, changes});
+      $('qcParamStatus').textContent = '已应用（备份：' + out.backup + '），正在重新整理；完成后「空间配准」一行会显示重写了几段交付。';
+      qcParamDraft = {}; renderParamDiff();
+      void loadSessions().catch(() => {});
+      await pollState();
+    } catch (error) {
+      $('qcParamStatus').textContent = '应用失败 · ' + error.message;
+      renderParamDiff();
+    }
+  };
+  box.replaceChildren(text, yes, no);
+  box.hidden = false;
+});
+function headStereoFacts(setup) {
+  const hs = setup.head_stereo;
+  if (hs?.error) return [['双目标定', '工位标定绑定读取失败 · ' + hs.error]];
+  if (!hs) return [
+    ['相机参数', setup.camera_reported ? '设备已上报（未绑定工位标定）' : '无上报记录'],
+    ['双目标定验证', setup.stereo_independently_verified ? '已独立验证' : '未独立验证']
+  ];
+  const px = value => Number.isFinite(value) ? value.toFixed(2) + ' px' : '—';
+  const holdout = Object.entries(hs.holdout || {}).map(([name, value]) => name + ' ' + px(value)).join(' · ');
+  return [
+    ['相机参数', '工位头戴双目标定 v' + hs.version + (Number.isFinite(hs.baselineMm) ? ' · 基线 ' + hs.baselineMm.toFixed(2) + ' mm' : '')
+      + (hs.source === 'operator' ? ' · 整理后改绑' : hs.source === 'capture_start' ? ' · 录制开始时绑定' : '')],
+    ['双目标定验证', '标定极线 ' + px(hs.epipolarPx) + (holdout ? ' · 留出录制极线 ' + holdout : '')]
+  ];
 }
 async function loadSavedSetups() {
   savedSetups = await api('/api/recorded-setups');
@@ -155,30 +354,84 @@ function qrOutcome(camera) {
   return label + ' · ' + camera.observations + ' 个时间码' + residual;
 }
 
+const qcStages = [['preview','回放与触觉'], ['spatial','空间配准'], ['timing','二维码与时间对齐']];
+const playableRecording = record => Boolean(record?.quality || record?.preview_quality);
+
+// 2026-11-30: the spatial stage breakdown (worldPreparation.timing from workflow_alignment.prepare_recording_world).
+function spatialTimingText() {
+  const record = sessions.find(session => session.session_id === selectedSessionId);
+  const t = (record?.quality || record?.preview_quality)?.worldPreparation?.timing;
+  if (!t) return '';
+  const s = value => Number.isFinite(value) ? value.toFixed(1) + ' 秒' : '—';
+  const m = t.measurement || {};
+  const parts = ['世界系 ' + s(t.worldBuildS)];
+  if (Number.isFinite(m.wallS)) parts.push('其中读帧 ' + s(m.decodeS) + ' · 找板 ' + s(m.measureCpuS) + '（' + m.workers + ' 线程累计）· '
+    + (m.exposures || 0) + ' 帧');
+  parts.push('交付 ' + s(t.deliveriesS) + (t.rewrittenSegments?.length ? '（重写 ' + t.rewrittenSegments.length + ' 段）' : ''));
+  return '（' + parts.join(' · ') + '）';
+}
+function renderQcStages(stages) {
+  const root = $('qcStages');
+  root.hidden = !stages;
+  if (!stages) return;
+  if (!root.children.length) {
+    for (const [name, label] of qcStages) {
+      const row = document.createElement('div');
+      const title = document.createElement('dt');
+      const value = document.createElement('dd');
+      title.textContent = label;
+      row.id = 'qc-stage-' + name;
+      row.append(title, value);
+      root.append(row);
+    }
+  }
+  for (const [name] of qcStages) {
+    const stage = stages[name];
+    const row = $('qc-stage-' + name);
+    row.dataset.state = stage?.status || 'queued';
+    const seconds = Number.isFinite(stage?.elapsedSeconds) ? ' · ' + stage.elapsedSeconds.toFixed(1) + ' 秒' : '';
+    const text = stage?.status === 'complete' ? '完成' + seconds + (name === 'spatial' ? spatialTimingText() : '')
+      : stage?.status === 'failed' ? stage.message
+      : stage?.status === 'needs_input' ? '待补充 · ' + stage.message
+      : stage?.status === 'cancelled' ? '已取消'
+      : stage?.status === 'interrupted' ? '服务中断'
+      : stage?.status === 'running' ? stage.message : '等待处理';
+    if (row.lastElementChild.textContent !== text) row.lastElementChild.textContent = text;
+  }
+}
+
 function renderQualityJob(job, pending = false) {
   const record = sessions.find(session => session.session_id === selectedSessionId);
   if (!record) return;
-  const ownJob = job?.session_id === selectedSessionId && job.label === '整理录制数据（QC）' ? job : null;
+  const ownJob = job?.session_id === selectedSessionId && job.label === '整理录制数据（QC）' ? job : record.qc_job;
+  const offline = Boolean(stateStaleSince);
   const busy = pending || ownJob?.status === 'running';
+  const cancelled = ownJob?.status === 'cancelled';
+  const interrupted = ownJob?.status === 'interrupted';
   const failed = ownJob?.status === 'failed';
   const currentIntake = intakeStatus?.session_id === selectedSessionId ? intakeStatus : null;
   const exoPending = currentIntake?.exo_pending || window.intakeExoDirty?.();
   const reviewPending = !currentIntake || currentIntake.needs_review || exoPending;
   const processed = Boolean(record.processed);
-  const hasStereo = record.quality?.stereo_pairs_paired > 0;
-  const hasGlove = record.quality?.glove_valid_frames > 0 || record.quality?.glove_right_valid_frames > 0;
-  const hasReview = processed && (hasStereo || hasGlove);
+  const preview = record.quality || record.preview_quality;
+  const hasStereo = preview?.stereo_pairs_paired > 0;
+  const hasGlove = preview?.glove_valid_frames > 0 || preview?.glove_right_valid_frames > 0;
+  const canPlay = hasStereo || hasGlove;
   const needsReprocess = Boolean(currentIntake?.needs_reprocess);
-  const canContinue = hasReview && !busy && !failed && !reviewPending && !needsReprocess;
-  const scanningQr = busy && /二维码|时间码/.test(ownJob?.message || '');
-  $('qcStatus').textContent = scanningQr ? '对齐中' : busy ? '整理中' : failed ? '整理失败'
+  const canContinue = processed && canPlay && !busy && !failed && !reviewPending && !needsReprocess;
+  renderQcStages(ownJob?.stages);
+  $('qcStatus').textContent = offline ? '采集服务暂未连接'
+    : ownJob?.cancel_requested && busy ? '正在取消整理'
+    : busy ? (canPlay ? '整理中 · 回放可用' : '正在准备回放')
+    : interrupted ? '整理已中断' : cancelled ? '整理已取消' : failed ? '整理失败'
     : needsReprocess ? '待重新整理' : processed ? '已整理' : '待整理';
   const inputs = [hasStereo ? '双目可回放' : '缺少双目配对', hasGlove ? '有触觉记录' : '缺少触觉记录'];
   if (currentIntake?.exo_results?.length) inputs.push('EXO ' + currentIntake.exo_results.length + ' 路已对齐');
   $('qualityIntakeSummary').textContent = needsReprocess ? '复核结果或 EXO 选择已更新。'
-    : processed ? inputs.join(' · ') : '整理相机画面和触觉，生成可回放、可选段的会话。';
-  $('qcJobMessage').textContent = busy ? (ownJob?.message || '正在提交整理…')
-    : failed ? ownJob.message
+    : canPlay ? inputs.join(' · ') : '';
+  $('qcJobMessage').textContent = offline ? '重新连接后会核对本次整理状态。'
+    : busy ? (ownJob?.cancel_requested ? '正在结束当前处理。' : ownJob?.stages ? '' : '正在提交整理…')
+    : failed || interrupted || cancelled ? ownJob.message
     : currentIntake?.needs_review ? '请先在 02 确认或跳过视触复核。'
     : exoPending ? 'EXO 正在扫描，可在 02 查看进度。'
     : job?.status === 'running' ? '正在准备录制资料，请稍候。' : '';
@@ -189,9 +442,13 @@ function renderQualityJob(job, pending = false) {
   process.classList.toggle('primary', !canContinue);
   process.classList.toggle('record-cta', !canContinue);
   process.classList.toggle('small', canContinue);
-  process.disabled = busy || reviewPending || job?.status === 'running';
-  $('qualityOpenReview').hidden = !canContinue;
-  $('qualityOpenReview').disabled = !canContinue;
+  process.disabled = offline || busy || reviewPending || job?.status === 'running';
+  const cancel = $('cancelQc');
+  cancel.hidden = ownJob?.status !== 'running';
+  cancel.disabled = offline || Boolean(ownJob?.cancel_requested);
+  $('qualityOpenReview').textContent = canContinue ? '去选段' : '回放与曲线';
+  $('qualityOpenReview').hidden = !canPlay;
+  $('qualityOpenReview').disabled = !canPlay;
 }
 
 $('qcAdvancedDetails').addEventListener('toggle', () => {
@@ -223,7 +480,7 @@ async function loadQualityDetail(id) {
   refreshIntakeStatus();
   reviewSetup = null;
   renderReviewSetup();
-  const qc = record.quality;
+  const qc = record.quality || record.preview_quality;
   $('qcMetrics').hidden = !qc;
   $('qcStereoCount').textContent = qc?.stereo_pairs_paired ?? '—';
   $('qcGloveCount').textContent = qc?.glove_right_valid_frames
@@ -235,15 +492,17 @@ async function loadQualityDetail(id) {
   const alignment = record.qr_alignment;
   $('qcQrStatus').textContent = qrSummary(alignment) ||
     '待扫描';
-  renderFacts('qcSyncFacts', [
+  qcSyncRows = [
     ...(alignment?.outcomes || []).map(camera => [camera.name, qrOutcome(camera)]),
-    ['双目设备时间差', formatSyncStats(qc?.stereo_pair_device_delta_ms, true)],
-    ['双目主机接收时间差', formatSyncStats(qc?.stereo_pair_receipt_delta_ms)],
+    ['双目设备时间差', formatSyncStats(qc?.stereo_pair_device_delta_ms, true) + (qc?.stereo_pair_device_delta_ms ? ' · 曝光同步以此为准' : '')],
+    ['双目主机接收时间差', formatSyncStats(qc?.stereo_pair_receipt_delta_ms)
+      + (qc?.stereo_pair_receipt_delta_ms ? ' · 仅为电脑收到数据的时间差（USB 传输排队），不是曝光时间差；配对上限不适用于此项' : '')],
     ['手套时间', alignment?.glove?.source === 'unavailable' ? '没有可用的接收时间记录'
-      : qc ? '按电脑接收时间，手套采样延迟待独立测量' : '待整理'],
+      : qc ? '按电脑接收时间（展开详情可看工位时钟口径）' : '待整理'],
     ['整理使用的触觉基线', qc?.baseline_source === 'captured_rest_calibration' ? '随录静置基线'
       : qc?.baseline_source === 'first_two_seconds_unverified' ? '用录制前两秒估算，未验证' : '暂无记录']
-  ]);
+  ];
+  renderFacts('qcSyncFacts', qcSyncRows);
   renderQualityJob(state?.job);
   if ($('qcAdvancedDetails').open) await loadQualityCalibration(id, generation);
 }
@@ -255,11 +514,12 @@ async function loadQualityCalibration(id, generation) {
     ]);
     if (generation !== qualityLoadGeneration || id !== selectedSessionId) return;
     reviewSetup = detail.setup;
+    if (detail.glove_clock) renderGloveClock(detail.glove_clock);
     const setup = reviewSetup?.original;
+    renderParameters(detail.parameters, id);
     renderFacts('qcOriginalSetup', setup ? [
-      ['相机参数', setup.camera_reported ? '设备已上报' : '无上报记录'],
-      ['随录触觉基线', setup.touch_baseline ? '已保存' : '缺少记录'],
-      ['双目标定验证', setup.stereo_independently_verified ? '已独立验证' : '未独立验证']
+      ...headStereoFacts(setup),
+      ['随录触觉基线', setup.touch_baseline ? '已保存' : '缺少记录']
     ] : [['随录标定', '该录制没有随录标定记录']]);
     renderReviewSetup();
   } catch (error) {
@@ -292,7 +552,24 @@ async function api(path, opts = {}) {
 }
 const post = (path, data) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Capture-Token': TOKEN }, body: JSON.stringify(data || {}) });
 
+function postReviewSegment(sessionId, name, start, end, category, {label, source='manual'} = {}) {
+  return post('/api/workflow-segments', {session_id:sessionId, name, start_s:start, end_s:end, category,
+    label:label || null, source});
+}
+
+async function publishReviewSegment(sessionId, name, start, end, category, metadata) {
+  const segment = await postReviewSegment(sessionId, name, start, end, category, metadata);
+  notifyEgoCaptureUpdated();
+  if (segment.manualEventsWarning) toast(segment.manualEventsWarning);
+  if (reviewSessionId === sessionId && selectedSessionId === sessionId) {
+    pendingReviewSegment = {session:sessionId, name:segment.segmentId};
+    await loadSessionDetail(sessionId);
+  }
+  return segment;
+}
+
 $('workflowSegmentPublish')?.addEventListener('click', async () => {
+  if (registeringSuggestion) return;
   const button = $('workflowSegmentPublish');
   const message = $('workflowSegmentStatus');
   const start = $('workflowSegmentStart').value;
@@ -304,19 +581,9 @@ $('workflowSegmentPublish')?.addEventListener('click', async () => {
   const sessionId = reviewSessionId;
   button.disabled = true;
   try {
-    const segment = await post('/api/workflow-segments', {
-      session_id: sessionId,
-      name: $('workflowSegmentName').value.trim(),
-      start_s: Number(start),
-      end_s: Number(end),
-      category: $('workflowSegmentCategory').value
-    });
-    notifyEgoCaptureUpdated();
-    if (segment.manualEventsWarning) toast(segment.manualEventsWarning);
-    if (reviewSessionId === sessionId && selectedSessionId === sessionId) {
-      pendingReviewSegment = {session:sessionId, name:segment.segmentId};
-      await loadSessionDetail(sessionId);
-    }
+    await publishReviewSegment(sessionId, $('workflowSegmentName').value.trim(), Number(start),
+                               Number(end), $('workflowSegmentCategory').value,
+                               {label:$('workflowSegmentLabel').value.trim(), source:reviewDraftSource});
   } catch (error) {
     if (selectedSessionId === sessionId) message.textContent = error.message;
   } finally {
@@ -392,12 +659,11 @@ document.addEventListener('click', async event => {
   }
 });
 
-let recordStartPending = false;
+let recordStartPending = false, recordStopPending = false;
 let liveSources = null, liveSourcesPending = false, liveSourcesError = '';
 let nextCaptureName = '';
 let activeCaptureName = '';
 const sourceSelects = [...document.querySelectorAll('[data-capture-serial], [data-capture-exo]')];
-const validCaptureId = value => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(value.trim());
 
 function renderLiveSources() {
   for (const select of sourceSelects) {
@@ -418,6 +684,10 @@ function renderLiveSources() {
     }
     select.value = selected || '';
   }
+  const protocol = $('recordingGloveProtocol');
+  const gloveProfile = {qnbot_legacy: 'QnBot 旧协议', matrixhand_v1: 'MatrixHand · QN 织物手套'};
+  protocol.textContent = gloveProfile[liveSources?.glove_protocol] || '';
+  protocol.hidden = !protocol.textContent;
   const error = liveSources?.video_error;
   $('liveSourceError').hidden = !error;
   $('liveSourceError').textContent = error || '';
@@ -453,7 +723,7 @@ for (const select of sourceSelects) {
       liveSources = await post('/api/live/source', {role, source});
       if (role === 'glove') {
         touchBuf.length = 0;
-        paintGlove(null);
+        paintGlove(null, $('gloveRawPreview'));
       }
       await pollState();
     } catch (error) {
@@ -486,14 +756,16 @@ function renderQuickGlove(g, stale, right = false) {
   const status = $(right ? 'gloveRightLiveStatus' : 'gloveLiveStatus');
   status.dataset.ready = String(peak !== null);
   const message = peak === null
-    ? state?.[right ? 'glove_right' : 'glove']?.message || '等待手套数据'
-    : '触觉数据接收中 · 原始峰值 ' + peak + (g.skeleton_pose ? ' · 骨架有输出' : '');
+    ? g?.message || state?.[right ? 'glove_right' : 'glove']?.message || '等待手套数据'
+    : '触觉数据接收中 · 原始峰值 ' + peak + (g.skeleton_ready || g.skeleton_pose ? ' · 骨架有输出' : '');
   if (status.textContent !== message) status.textContent = message;
 }
 
 function recordingBlocker() {
   if (!state || stateStaleSince) return '正在等待采集服务';
-  if (state.recording_blocker) return state.recording_blocker;
+  const blocker = Object.hasOwn(state, 'recording_world_blocker')
+    ? state.recording_world_blocker : state.recording_blocker;
+  if (blocker) return blocker;
   if (!Object.hasOwn(state,'recording_blocker')) {
     if (state.mode !== 'live') return '请先返回实时模式';
     if (!state.camera?.connected || state.camera.stale || !state.previews_present?.every(Boolean)) {
@@ -503,32 +775,92 @@ function recordingBlocker() {
   }
   return '';
 }
-for (const name of ['objectId','sceneId']) {
-  $(name).addEventListener('input', () => setRecordingButtons(Boolean(state?.recording)));
+let recordControlPending = false, recordControlSession = '';
+
+function formatRecordTimer(rec) {
+  const active = rec.active_seconds ?? rec.seconds;
+  return active.toFixed(1) + ' s' + (rec.paused ? ' · 已暂停' : '');
 }
+
+function renderRecordControls(rec) {
+  if (recordControlSession !== (rec?.session_id || '')) {
+    recordControlSession = rec?.session_id || '';
+    $('recordMarkLabel').value = '';
+    $('recordMarkOptions').open = false;
+    $('recordMarkStatus').textContent = '';
+  }
+  $('recordControls').hidden = !rec;
+  $('recordTimer').toggleAttribute('data-paused', Boolean(rec?.paused));
+  if (!rec) return;
+  const locked = recordControlPending || recordStopPending;
+  $('recordPause').textContent = rec.paused ? '继续' : '暂停';
+  $('recordPause').disabled = locked;
+  $('recordMark').disabled = locked || rec.paused;
+  $('recordMarkEnd').hidden = !rec.latestMark || 'end_s' in rec.latestMark;
+  $('recordMarkEnd').disabled = locked || rec.paused;
+  if (rec.latestMark && !$('recordMarkStatus').textContent) {
+    $('recordMarkStatus').textContent = '已标记 ' + rec.latestMark.t_s.toFixed(2) + ' s';
+  }
+}
+
+async function changeRecordingControl(action, payload = {}) {
+  const rec = state?.recording;
+  if (!rec || recordControlPending || recordStopPending) return;
+  recordControlPending = true;
+  setRecordingButtons(true);
+  try {
+    const result = await post('/api/record/' + action, {session_id:rec.session_id, ...payload});
+    if (state?.recording?.session_id !== result.session_id) return;
+    liveQrRecordingRevision++;
+    Object.assign(state.recording, result);
+    if (action === 'mark') {
+      const mark = result.latestMark;
+      const end = 'end_s' in mark ? '–' + mark.end_s.toFixed(2) : '';
+      $('recordMarkStatus').textContent = '已标记 ' + mark.t_s.toFixed(2) + end + ' s' +
+        (mark.label ? ' · ' + mark.label : '');
+    }
+    $('recordTimer').textContent = formatRecordTimer(state.recording);
+  } catch (error) {
+    $('recordMarkStatus').textContent = error.message;
+  } finally {
+    recordControlPending = false;
+    setRecordingButtons(Boolean(state?.recording));
+  }
+}
+
+$('recordPause').onclick = () => changeRecordingControl(state?.recording?.paused ? 'resume' : 'pause');
+$('recordMark').onclick = () => changeRecordingControl('mark', {action:'point', label:$('recordMarkLabel').value});
+$('recordMarkEnd').onclick = () => changeRecordingControl('mark', {action:'end',
+  mark_id:state?.recording?.latestMark?.markId, label:$('recordMarkLabel').value});
+
 function setRecordingButtons(recording) {
+  const pick = $('liveTouchProfile');
+  if (pick) pick.disabled = Boolean(recording || recordStartPending);   // locked while a recording runs
+  const stereoPick = $('liveHeadStereoProfile');
+  if (stereoPick) stereoPick.disabled = Boolean(recording || recordStartPending);
   const blocker = recording ? '' : recordingBlocker();
   const disabled = recording || recordStartPending || liveSourcesPending || Boolean(blocker);
-  const advancedReady = validCaptureId($('objectId').value) && validCaptureId($('sceneId').value);
-  $('startRecord').hidden = recording;
-  $('startRecord').disabled = disabled || !liveSources || Boolean(liveSourcesError);
-  $('stopRecord').hidden = !recording;
+  const button = $('recordToggle');
+  const label = recordStopPending ? '正在保存…' : recordStartPending ? '正在开始…'
+    : recording ? '停止并保存' : '开始录制';
+  if (button.textContent !== label) button.textContent = label;
+  button.disabled = recording ? recordStopPending || recordControlPending : disabled || recordStopPending || !liveSources || Boolean(liveSourcesError);
   $('recordTimer').hidden = !recording;
-  $('startDetailedRecord').disabled = disabled || !advancedReady;
-  $('startUnlimitedRecord').disabled = disabled || !advancedReady;
-  $('stopRecord').disabled = !recording;
+  window.guidedCapture?.syncRecorder?.(recording ? state?.recording?.session_id : null);
   $('recordingName').disabled = recording || recordStartPending;
   $('recordingName').placeholder = recording ? activeCaptureName || nextCaptureName : nextCaptureName || '录制 001';
   for (const select of sourceSelects) {
     select.disabled = !liveSources || liveSources.offline || recording || recordStartPending || liveSourcesPending;
   }
   $('liveRefreshSources').disabled = liveSourcesPending || recording;
+  window.recordingWorld?.setRecording(recording, recordStartPending);
+  window.recordingWrist?.setRecording(recording || recordStartPending);
   const ready = $('recordReadiness');
   ready.dataset.ready = String(!blocker);
-  const text = recordStartPending ? '正在启动录制' : recording ? '正在录制已选来源'
-    : liveSourcesPending ? '正在检查输入设备' : liveSourcesError || blocker || '已选相机和手套均有数据，可以开始录制';
+  const text = recordStartPending ? '正在启动录制' : recording ? (state?.recording?.paused ? '录制已暂停' : '录制中')
+    : liveSourcesPending ? '正在检查输入设备' : liveSourcesError || blocker || '双目和录制手套均有数据，可以开始录制';
   if (ready.textContent !== text) ready.textContent = text;
-  window.renderContactPhase?.();
+  renderRecordControls(recording ? state?.recording : null);
 }
 
 const phoneQrSetting = 'ego-capture-phone-qr-url';
@@ -594,18 +926,22 @@ function renderState() {
   if (!state) return;
   checkOrigin(state);
   const dev = state;
-  dot($('cameraDot'), deviceCls(dev.camera));
-  $('cameraStatus').textContent = dev.camera.message || (dev.camera.connected ? '已连接' : '未连接');
-  dot($('gloveDot'), deviceCls(dev.glove));
-  $('gloveStatus').textContent = dev.glove.message || (dev.glove.connected ? '已连接' : '未连接');
-  const pose = dev.pose || {};
-  dot($('poseDot'), pose.detected ? 'ok' : (pose.model_ready ? 'warn' : 'bad'));
-  $('poseStatus').textContent = pose.message || '…';
+  const c = dev.camera, g = dev.glove, pose = dev.pose || {};
+  dot($('cameraDot'), deviceCls(c));
+  $('cameraStatus').textContent = !c.connected ? '未连接' : c.stale ? '等待画面' : '在线';
+  $('cameraStatus').title = c.message || '';
+  const gloves = [[g, '左手'], [dev.glove_right, '右手']];
+  const receiving = gloves.filter(([link]) => link?.connected && !link.stale);
+  const connected = gloves.some(([link]) => link?.connected);
+  dot($('gloveDot'), receiving.length ? 'ok' : connected ? 'warn' : 'bad');
+  $('gloveStatus').textContent = receiving.length === 2 ? '双手在线' :
+    receiving.length === 1 ? receiving[0][1] + '在线' : connected ? '等待数据' : '未连接';
+  $('gloveStatus').title = gloves.map(([link, side]) => [side, link?.message].filter(Boolean).join(' · ')).join('\n');
+  $('poseStatus').title = [pose.message, pose.timing_ms && '推理 ' + pose.timing_ms.ema_ms + ' ms']
+    .filter(Boolean).join(' · ');
   $('notice').textContent = dev.notice || '';
   const replaying = dev.mode === 'replay';
   $('modeTag').textContent = replaying ? '回放模式（无触觉）' : '实时模式';
-  $('modeBadge').textContent = replaying ? '离线回放' : '实时';
-  const c = dev.camera, g = dev.glove;
   $('camFrames').textContent = c.frames ?? 0;
   $('camBad').textContent = c.invalid_or_partial ?? 0;
   $('camRate').textContent = (c.rate_hz ?? '—') + ' Hz';
@@ -620,8 +956,7 @@ function renderState() {
     (d.mean_rate_hz != null ? ' · ' + d.mean_rate_hz + ' Hz' : '')) : '—';
   $('sessCam').textContent = fmtSess(pd && pd.camera);
   $('sessGlove').textContent = fmtSess(pd && pd.glove);
-  $('clockStatus').textContent = '相机校时：' + (c.clock_status || '未发送') +
-    '。视触时间对应仍未验证；同步验证需按「标定与同步」操作。';
+  $('clockStatus').textContent = '相机校时 · ' + (c.clock_status || '未发送') + ' · 视触对齐未验证';
   const rec = dev.recording;
   const calibrationState = g.calibration_state;
   /* Which bridge source is live: the page is served from disk on every request
@@ -678,7 +1013,7 @@ function renderState() {
     g.pressure_baseline_ready ? '已采集压感基线' : g.baseline_ready ? '已采集字节基线' : '待采集静置基线';
   $('calibTouchBaseline').disabled = !g.connected;
   if (rec) {
-    $('recordTimer').textContent = rec.seconds.toFixed(1) + ' s · ' + fmtBytes(rec.bytes);
+    $('recordTimer').textContent = formatRecordTimer(rec);
     setRecordingButtons(true);
     $('recordingInfo').textContent = rec.name || activeCaptureName || '会话 ' + rec.session_id;
   } else {
@@ -690,14 +1025,12 @@ function renderState() {
   /* Preview frames, touch curve and sensor bars are owned by the fast
      /api/live/meta and /api/live/touch loops, not by this 2 s status poll. */
   if (state.job) renderJob(state.job);
+  else $('jobPanel').classList.add('hidden');
   window.refreshContactCalibration?.();
   if (!$('quality').hidden) renderQualityJob(state.job);
   if (Date.now() - lastImportPoll > 12000) loadImports();
   setCopyableText('outputPath', state.output_root);
   renderPhoneQrAddress();
-  if (pose.timing_ms) {
-    $('poseStatus').textContent += ' · 推理 ' + pose.timing_ms.ema_ms + ' ms（EMA）';
-  }
 }
 
 /* ---- touch rendering ---- */
@@ -2123,8 +2456,12 @@ function bindHandView() {
 }
 
 /* ---- job panel ---- */
-let shownJobCompletion;
+let shownJobCompletion, shownQcPreview;
 function renderJob(job) {
+  if (job.stages?.preview?.status === 'complete' && job.started !== shownQcPreview) {
+    shownQcPreview = job.started;
+    loadSessions({refreshDetail:job.session_id === selectedSessionId}).catch(() => {});
+  }
   if (job.label === 'EXO 录像内参标定') window.renderExoStationJob?.(job);
   if (job.label === 'EXO 标定与对齐') window.renderExoJob?.(job);
   if (job.label === 'EXO 自动扫描') {
@@ -2186,18 +2523,8 @@ async function loadCalibration() {
     items.push(['双目相机身份', ident.name ? `${ident.name} · SN ${ident.serial || '—'} · 固件 ${ident.firmware || '—'} · ${ident.hardware || ''}`
       : '未连接', ident.name ? 'device_reported_unverified' : 'not_received',
       '连接后由串口协议自报（stream 1 握手）；型号信息未独立验证。']);
-    Object.keys(streams).forEach(topic => {
-      const s = streams[topic];
-      items.push([`内参 · ${topic}`, s.K_complete
-        ? `fx ${s.fx.toFixed(2)} fy ${s.fy.toFixed(2)} cx ${s.cx.toFixed(2)} cy ${s.cy.toFixed(2)} · ${s.width}×${s.height} · ${s.distortion_model} · HFOV ${s.horizontal_fov_deg}°`
-        : '无完整 K', s.status,
-        `物理眼：${eyeLabel(eyeOf[topic])}。${s.geometry_note}`]);
-    });
-    const st = cal.stereo_extrinsics || {};
-    items.push(['双目外参（设备自报）', st.baseline_m != null
-      ? `${st.parent_frame_id} → ${st.child_frame_id} · 基线 ${(st.baseline_m * 1000).toFixed(3)} mm · 相对旋转 ${st.rotation_angle_deg}°`
-      : (st.reason || '未收到'), st.status,
-      `${st.unit_note || ''} ${st.direction_note || ''}`.trim() || '设备未提供该消息。']);
+    // 2026-12-01 (user: 「这个似乎重复了对吗？ 删除吧」): the device-reported per-eye intrinsics are shown as the 出厂 row of
+    // the #headStereoCalibration profile list; not repeated here
     const imu = cal.imu_extrinsics || {};
     items.push(['相机 IMU 外参（设备自报）', imu.status === 'device_reported_unverified'
       ? `${imu.parent_frame_id} → ${imu.child_frame_id} · |t| ${Math.hypot(...(imu.translation_m || [0, 0, 0])).toFixed(4)} m · 旋转 ${imu.rotation_angle_deg}°`
@@ -2205,7 +2532,6 @@ async function loadCalibration() {
     items.push(['校准标识 calibration_id', cal.calibration_id || '—',
       cal.calibration_id ? 'device_reported_unverified' : 'not_received',
       '由设备自报值内容寻址生成：值变则变，仅改排版不变。它不是厂家校准编号。']);
-    items.push(['时间同步', '校时：' + (cal.sync.clock_status || '未发送'), cal.sync.status, cal.sync.note]);
     items.push(['左手手套', '通道映射来源：' + cal.glove.channel_map_source, cal.glove.status, cal.glove.note]);
     $('calibPanels').innerHTML = items.map(([t, v, stt, note]) =>
       `<div class="calib-item"><h3>${t}${badge(stt)}</h3><p>${v}</p><p>${note}</p></div>`).join('');
@@ -2220,28 +2546,21 @@ async function loadCalibration() {
 
 /* ---- calibration wizard: state comes from the server, never from a pressed button ---- */
 function renderCalibWizard(cal) {
-  const wizard = cal.wizard || { steps: [], completed: 0 };
-  if ($('calibWizard')) {
-    $('calibWizard').innerHTML =
-      `<p class="muted">向导完成 ${wizard.completed}/${wizard.steps.length} 步。每一步的完成状态由设备与已录文件推导，按钮被按下不等于该步通过。</p>` +
-      wizard.steps.map((s, i) => `<div class="wizard-step"><h4>${i + 1}. ${s.title} ${badge(s.state)}</h4>` +
-        `<p class="muted">${s.detail}</p>` +
-        (s.acceptance ? `<p class="muted small-text">通过条件：${s.acceptance}</p>` : '') +
-        (s.measured && s.measured.baseline_m != null
-          ? `<p class="muted small-text">设备自报基线：${(s.measured.baseline_m * 1000).toFixed(3)} mm</p>` : '') +
-        `</div>`).join('');
-  }
-  if ($('calibUnverified')) {
-    $('calibUnverified').innerHTML = (cal.unverified_items || []).map(x => `<li>${x}</li>`).join('');
-  }
   if ($('eyeCheckRows')) {
     const streams = cal.streams || {};
-    const eyeOf = (cal.physical_eye && cal.physical_eye.streams) || {};
+    const previousEyes = cal.physical_eye?.previous_station_streams;
+    const eyeOf = previousEyes || cal.physical_eye?.streams || {};
     $('eyeCheckRows').innerHTML = Object.keys(streams).length
       ? Object.keys(streams).map(topic => `<div class="toolbar"><label>${topic}<select data-eye-topic="${topic}">` +
           ['unknown', 'left', 'right'].map(v => `<option value="${v}"${eyeOf[topic] === v ? ' selected' : ''}>${eyeLabel(v)}</option>`).join('') +
           `</select></label></div>`).join('')
       : '<p class="muted">等待双目连接</p>';
+    if (previousEyes && Object.keys(streams).length) {
+      const note = document.createElement('p');
+      note.className = 'muted';
+      note.textContent = '已带入旧设置，保存后会绑定到这台相机。';
+      $('eyeCheckRows').prepend(note);
+    }
     $('submitEyeCheck').disabled = !Object.keys(streams).length;
   }
 }
@@ -2499,8 +2818,7 @@ function renderMarkerRegistration(report) {
 async function loadSessions({refreshDetail = false} = {}) {
   const previous = selectedSessionId;
   sessions = (await api('/api/sessions')).filter(session => session.status !== 'recording');
-  window.guidedCapture?.setSessions(sessions);
-  window.capturePathSettings?.setSessions(sessions);
+  window.capturePathSettings?.setSessions(sessions.filter(session => !session.readonly));
   if (requestedReviewSession) {
     selectedSessionId = requestedReviewSession;
     requestedReviewSession = null;
@@ -2525,7 +2843,8 @@ function syncSessionPickers() {
     const select = $(picker);
     const selection = picker === 'markerCalibrationSession' ? (select.value || selectedSessionId) : selectedSessionId;
     select.replaceChildren(new Option('选择录制', ''));
-    for (const session of sessions) {
+    // Imported recordings are listed read-only; they never enter intake, QC or export.
+    for (const session of sessions.filter(row => !row.readonly)) {
       const name = session.name || session.session_id;
       const label = picker === 'sessionSelect' ? name
         : [name, session.capture_mode === 'quick' ? null : session.object_id,
@@ -2564,17 +2883,25 @@ function renderSessionTable() {
     detail.textContent = session.capture_mode === 'quick' ? duration
       : [session.object_id, session.scene_id, session.split, duration].filter(Boolean).join(' · ');
     const status = document.createElement('span');
-    status.textContent = session.processed ? (session.reviewed ? '已复核' : '已整理') : '待导入与复核';
+    const qcStatus = session.qc_job?.status;
+    const qcLabel = {running:'整理中', interrupted:'整理中断', cancelled:'整理已取消', failed:'整理失败'}[qcStatus];
+    status.textContent = session.readonly ? '导入录制 · ' + (session.segmentCount || 0) + ' 个已登记片段'
+      : qcLabel || (session.processed ? (session.reviewed ? '已复核' : '已整理') : '待整理');
     status.className = 'tag';
     const actions = document.createElement('div');
     actions.className = 'session-entry-actions';
-    const views = session.processed
+    const views = session.readonly ? (session.segmentCount ? [['workflow','在工作流中打开']] : [])
+      : session.processed
       ? [['intake','导入与复核'], ['quality','整理详情'], ['review','选段与交接']]
-      : [['intake','继续导入与复核']];
+      : playableRecording(session)
+      ? [['intake','导入与复核'], ['quality','去 03 整理'], ['review','回放与曲线']]
+      : [['intake','导入与复核'], ['quality','去 03 整理']];
+    if (!session.readonly || session.origin === 'touchscale_rgbd') views.push(['delete','删除']);
     for (const [view, label] of views) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = view === 'review' && session.processed ? 'small primary' : 'small';
+      if (view === 'delete') button.classList.add('quiet', 'danger');
       button.dataset.sessionId = session.session_id;
       button.dataset.view = view;
 
@@ -2611,15 +2938,25 @@ function resetReview() {
   policyRequest++;
   reviewSessionId = '';
   reviewTimeS = null;
+  reviewFrameIndex = -1;
   reviewFrames = [];
+  reviewStereoCache = null;
   reviewQuality = null;
+  reviewActiveRanges = [];
+  reviewOperatorMarks = [];
+  reviewHasAutomatic = false;
   selectedReviewRange = null;
   reviewFirst = 0;
   reviewLast = -1;
+  reviewTouchCurves = [];
   reviewEventView?.clear();
   resetManualEvents();
   $('reviewAnnotations').open = false;
   $('reviewPolicy').open = false;
+  $('reviewAutomaticEvents').open = false;
+  $('reviewManualEvents').open = false;
+  $('reviewGloveDetails').open = false;
+  $('reviewToolExtras').open = false;
   $('reviewPublish').open = false;
   $('loaderResult').textContent = '';
   $('loaderResult').classList.remove('show');
@@ -2662,7 +2999,8 @@ async function refreshIntakeStatus() {
   const record = sessions.find(session => session.session_id === id);
   materials.hidden = !record;
   $('intakeEmpty').hidden = Boolean(record);
-  $('calibContact').hidden = !record?.contact_calibration;
+  // Every closed recording can be reviewed: recordings without task-boundary calibration use 事后校准.
+  $('calibContact').hidden = !record;
   if ((materials.dataset.sessionId || '') !== id) {
     materials.dataset.sessionId = id;
     $('exoDiagnostics').open = false;
@@ -2670,7 +3008,7 @@ async function refreshIntakeStatus() {
     document.querySelector('input[name="contactPart"][value="before"]').checked = true;
     $('intakeSummary').textContent = id ? '正在读取复核状态…' : '';
   }
-  if (record?.contact_calibration) window.refreshContactCalibration?.();
+  if (record) window.refreshContactCalibration?.();
   if (intakeStatus?.session_id !== id) {
     intakeStatus = null;
     proceed.disabled = true;
@@ -2712,24 +3050,103 @@ async function openIntake(id) {
 async function openSessionReview(id, name = null) {
   await chooseSession(id, 'review', name);
 }
-async function deleteSessionById(id) {
-  if (!id) return;
-  if (!confirm('确认删除会话 ' + id + '？此操作不可撤销，会删除原始数据、整理结果和已保存的复核标签。')) return;
-  try {
-    await post('/api/session/delete', { session_id: id });
-    toast('已删除：' + id);
-    if (id === selectedSessionId) {
-      selectedSessionId = '';
+const recordingDeleteDialog = $('recordingDeleteDialog');
+const recordingDeleteConfirm = $('recordingDeleteConfirm');
+const recordingDeleteCancel = $('recordingDeleteCancel');
+let recordingDeletion = null;
 
-      resetReview();
-    }
-    notifyEgoCaptureUpdated();
-    await loadSessions();
-  } catch (e) { toast('删除失败：' + e.message); }
+function positionRecordingDeleteDialog() {
+  const frame = window.frameElement;
+  if (!frame || !recordingDeleteDialog.open) return;
+  const rect = frame.getBoundingClientRect();
+  const first = Math.max(0, -rect.top);
+  const last = Math.min(window.innerHeight, window.parent.innerHeight - rect.top);
+  if (last <= first) return;
+  recordingDeleteDialog.style.setProperty('--recording-delete-top', (first + last) / 2 + 'px');
+  recordingDeleteDialog.style.setProperty('--recording-delete-height', Math.max(1, last - first - 24) + 'px');
 }
-let reviewLoadGeneration = 0, reviewEventView = null;
+
+async function loadRecordingDeleteImpact(request) {
+  recordingDeleteConfirm.disabled = true;
+  request.signature = null;
+  $('recordingDeleteImpact').textContent = '正在核对关联片段…';
+  try {
+    const impact = await api(request.path + '-impact?id=' + encodeURIComponent(request.id), {cache:'no-store'});
+    if (recordingDeletion !== request) return;
+    request.signature = impact.signature;
+    $('recordingDeleteImpact').textContent = impact.segmentCount
+      ? '同时从工作流移除 ' + impact.segmentCount + ' 个片段及其结果入口。'
+      : '此录制没有已登记的工作流片段。';
+    recordingDeleteConfirm.disabled = false;
+  } catch (error) {
+    if (recordingDeletion === request) $('recordingDeleteImpact').textContent = error.message;
+  }
+}
+
+function deleteSessionById(id) {
+  const session = sessions.find(row => row.session_id === id);
+  if (!session || recordingDeleteDialog.open) return;
+  const request = {id, path: session.readonly ? '/api/session/import-delete' : '/api/session/delete',
+                   signature:null, submitting:false};
+  recordingDeletion = request;
+  $('recordingDeleteName').textContent = session.name || id;
+  $('recordingDeleteError').hidden = true;
+  recordingDeleteCancel.disabled = false;
+  recordingDeleteConfirm.textContent = '确认删除';
+  stopReviewPlayback();
+  recordingDeleteDialog.showModal();
+  positionRecordingDeleteDialog();
+  recordingDeleteCancel.focus();
+  void loadRecordingDeleteImpact(request);
+}
+
+recordingDeleteCancel.addEventListener('click', () => recordingDeleteDialog.close());
+recordingDeleteDialog.addEventListener('cancel', event => {
+  if (recordingDeletion?.submitting) event.preventDefault();
+});
+recordingDeleteDialog.addEventListener('close', () => {
+  if (!recordingDeleteDialog.open) recordingDeletion = null;
+});
+if (window.frameElement) {
+  window.parent.addEventListener('scroll', positionRecordingDeleteDialog, {passive:true});
+  window.parent.addEventListener('resize', positionRecordingDeleteDialog);
+}
+$('recordingDeleteForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const request = recordingDeletion;
+  if (!request?.signature || request.submitting) return;
+  request.submitting = true;
+  recordingDeleteConfirm.disabled = true;
+  recordingDeleteCancel.disabled = true;
+  recordingDeleteConfirm.textContent = '正在删除…';
+  $('recordingDeleteError').hidden = true;
+  try {
+    await post(request.path, {session_id:request.id, signature:request.signature});
+  } catch (error) {
+    $('recordingDeleteError').textContent = error.message;
+    $('recordingDeleteError').hidden = false;
+    recordingDeleteConfirm.textContent = '确认删除';
+    recordingDeleteCancel.disabled = false;
+    request.submitting = false;
+    void loadRecordingDeleteImpact(request);
+    return;
+  }
+  recordingDeleteDialog.close();
+  notifyEgoCaptureUpdated();
+  toast('录制已移至回收目录');
+  try {
+    await loadSessions();
+  } catch (error) {
+    toast('已移除录制，刷新目录失败。' + error.message);
+  }
+});
+
+let reviewLoadGeneration = 0, reviewEventView = null, reviewTouchCurves = [], visibleReviewTouchCurves = [];
+let reviewTouchEvents = {events:[], intervals:[]};
+let reviewSuggestionEvidence = null, registeringSuggestion = false, reviewSuggestionSettings = null;
 async function loadSessionDetail(id) {
   const generation = ++reviewLoadGeneration;
+  window.guidedCapture?.openArchive(id);
   $('reviewEmpty').hidden = Boolean(id);
   $('reviewEmpty').textContent = '从上方选择一条录制。';
   $('reviewStartQuality').hidden = true;
@@ -2738,7 +3155,7 @@ async function loadSessionDetail(id) {
     $('sessionSummary').textContent = '选择录制后可以复查双目、触觉和事件。';
     return;
   }
-  if (!sessions.find(record => record.session_id === id)?.processed) {
+  if (!playableRecording(sessions.find(record => record.session_id === id))) {
     $('reviewContent').hidden = true;
     $('reviewEmpty').hidden = false;
     $('reviewEmpty').textContent = '这条会话尚未整理。';
@@ -2754,26 +3171,38 @@ async function loadSessionDetail(id) {
   try {
     const detail = await api('/api/session?' + new URLSearchParams({view:'review', id}));
     if (generation !== reviewLoadGeneration || id !== selectedSessionId) return;
+    if (reviewSessionId !== id) {
+      reviewSuggestionEvidence = null;
+      $('reviewSuggestionStatus').textContent = '';
+    }
     reviewSessionId = id;
     reviewQuality = detail.quality;
+    reviewTouchCurves = detail.touch_curves || (detail.touch_curve ? [detail.touch_curve] : []);
     reviewDuration = Number(detail.metadata?.duration_s) || 0;
     reviewTaskRange = detail.task_range || null;
+    reviewActiveRanges = detail.active_ranges ?? [reviewTaskRange || [0, reviewDuration]];
+    reviewOperatorMarks = detail.operator_marks || [];
     $('reviewContactCalibration').hidden = !detail.metadata?.contact_calibration;
     const hands = detail.metadata?.glove_sides || ['left'];
     const handPicker = $('recordedPressureHand');
     for (const option of handPicker.options) option.disabled = !hands.includes(option.value);
     if (!hands.includes(handPicker.value) || position === null) handPicker.value = hands[0];
     $('recordedPressureHandField').hidden = !hands.includes('right');
-    $('reviewTouchEvents').hidden = !hands.includes('left');
+    reviewHasAutomatic = hands.includes('left');
+    $('reviewAutomaticEvents').hidden = !reviewHasAutomatic;
     $('reviewTouchEventSide').hidden = hands.length < 2;
-    reviewFrames = [...(detail.frames || [])].sort((a,b) => a.t_s-b.t_s);
+    reviewStereoCache = detail.stereo_cache?.frames.length ? detail.stereo_cache : null;
+    reviewFrames = reviewStereoCache ? reviewStereoCache.frames.map(([device_ns,right_device_ns,t_s,stereo_delta_ms]) =>
+      ({device_ns,right_device_ns,t_s,stereo_delta_ms})) : [...(detail.frames || [])].sort((a,b) => a.t_s-b.t_s);
     renderReviewExo(detail.exo_views || []);
     const reviewScope = reviewTaskRange ? '正式任务 ' + (reviewTaskRange[1] - reviewTaskRange[0]).toFixed(1) + ' s'
       : detail.metadata?.contact_calibration ? '没有标记正式任务' : reviewDuration.toFixed(1) + ' s';
     $('sessionSummary').textContent = [detail.metadata?.object_id, reviewScope].filter(Boolean).join(' · ');
     $('reviewContent').hidden = false;
-    $('reviewOpenQuality').hidden = Boolean(reviewQuality && reviewFrames.length);
+    $('reviewOpenQuality').hidden = Boolean(detail.quality && reviewFrames.length);
+    $('workflowSegmentPublish').disabled = !detail.quality;
     renderReviewSegments(detail.segments || [], id, position);
+    renderReviewSuggestions();
   } catch (error) {
     if (generation === reviewLoadGeneration && id === selectedSessionId) {
       $('sessionSummary').textContent = '录制读取失败 · ' + error.message;
@@ -2902,37 +3331,400 @@ function updateReviewActions() {
   renderManualActions();
   $('reviewMarkStart').disabled = reviewTimeS === null;
   $('reviewMarkEnd').disabled = reviewTimeS === null;
-  $('reviewAnnotationScope').textContent = selectedReviewRange
-    ? (selectedReviewRange.label || selectedReviewRange.name) + ' · ' + formatReviewTime(selectedReviewRange.startS)
-      + '–' + formatReviewTime(selectedReviewRange.endS)
-    : '整条会话';
+
 }
+function reviewSuggestionName(index, existing = new Set(reviewSegments.map(row => row.name)), prefix = null) {
+  prefix ??= 'auto-' + String(index + 1).padStart(2, '0');
+  let name = prefix, suffix = 2;
+  while (existing.has(name)) name = prefix + '-' + suffix++;
+  return name;
+}
+
+function previewReviewSuggestion(row, name) {
+  $('reviewPublish').open = true;
+  $('workflowSegmentName').value = name;
+  $('workflowSegmentStart').value = String(row.startS);
+  $('workflowSegmentEnd').value = String(row.endS);
+  $('workflowSegmentCategory').value = 'normal';
+  $('workflowSegmentLabel').value = row.label || '';
+  reviewDraftSource = row.source || 'auto';
+  $('reviewPreviewRange').click();
+}
+
+function activeReviewInterval(start, end) {
+  return reviewActiveRanges.some(([lo, hi]) => lo <= start && end <= hi);
+}
+
+function renderReviewMarks() {
+  const rows = [];
+  for (const [i, mark] of reviewOperatorMarks.entries()) {
+    const range = Number.isFinite(mark.end_s);
+    const windows = range ? reviewActiveRanges.flatMap(([lo, hi]) => {
+      const start = Math.max(lo, mark.t_s), end = Math.min(hi, mark.end_s);
+      return end > start ? [[start, end]] : [];
+    }) : activeReviewInterval(mark.t_s, mark.t_s) ? [[mark.t_s, null]] : [];
+    for (const [part, [startS, endS]] of windows.entries()) {
+      const prefix = 'mark-' + (i + 1) + (windows.length > 1 ? '-' + (part + 1) : '');
+      const proposal = {startS, endS, label:mark.label, source:'manual_mark', prefix};
+      const registered = endS === null ? null : reviewSegments.find(row =>
+        row.workflow && sameSuggestionInterval(proposal, row.startS, row.endS));
+      const row = document.createElement('div');
+      row.className = 'review-suggestion';
+      const copy = document.createElement('div');
+      copy.className = 'review-suggestion-copy';
+      const time = document.createElement('strong');
+      time.textContent = startS.toFixed(2) + (endS === null ? '' : '–' + endS.toFixed(2)) + ' s';
+      const label = document.createElement('span');
+      label.className = 'muted';
+      label.textContent = mark.label || (endS === null ? '时间点' : '区间');
+      copy.append(time, label);
+      const actions = document.createElement('div');
+      actions.className = 'toolbar';
+      const preview = document.createElement('button');
+      preview.type = 'button';
+      preview.className = 'small';
+      preview.textContent = endS === null ? '用作起点' : '预览';
+      preview.onclick = () => {
+        const name = registered?.name || reviewSuggestionName(i, undefined, prefix);
+        if (endS !== null) {
+          previewReviewSuggestion(proposal, name);
+        } else {
+          selectReviewRange(null, startS);
+          seekReviewTime(startS);
+          $('reviewPublish').open = true;
+          $('workflowSegmentName').value = name;
+          $('workflowSegmentStart').value = String(startS);
+          $('workflowSegmentEnd').value = '';
+          $('workflowSegmentCategory').value = 'normal';
+          $('workflowSegmentLabel').value = mark.label || '';
+          $('workflowSegmentStatus').textContent = '请选择这一段的终点。';
+          reviewDraftSource = 'manual_mark';
+        }
+      };
+      actions.append(preview);
+      if (endS !== null) {
+        const publish = document.createElement('button');
+        publish.type = 'button';
+        publish.className = registered ? 'small' : 'small review-suggestion-add';
+        publish.textContent = registered ? '在工作流查看' : '加入工作流';
+        publish.disabled = registeringSuggestion || !reviewQuality;
+        publish.onclick = () => {
+          if (registered) openSuggestedWorkflow(registered.workflow).catch(error => toast(error.message));
+          else addReviewSuggestions([{proposal, index:i}]);
+        };
+        actions.append(publish);
+      }
+      row.append(copy, actions);
+      rows.push(row);
+    }
+  }
+  if (!rows.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = '本次录制没有手动标记。';
+    rows.push(empty);
+  }
+  $('reviewRecordedMarks').replaceChildren(...rows);
+}
+
+function suggestionReady(row) {
+  return row && row.aligned !== false && ['complete','observations_ready'].includes(row.deliveryStatus);
+}
+
+async function openSuggestedWorkflow(identity) {
+  const result = await registeredReviewSegments(identity.recordingId);
+  const row = result.segments.find(item => item.key === identity.clip);
+  if (!suggestionReady(row))
+    throw Error(row?.reason || '片段已登记，等待 01 输入准备完成。');
+  navigateToSuggestedWorkflow(identity);
+}
+
+function navigateToSuggestedWorkflow(identity) {
+  if (window.parent === window) {
+    location.assign('/workflow/?' + new URLSearchParams({clip:identity.clip}));
+    return;
+  }
+  window.parent.postMessage({
+    type:'ego-capture-open-workflow', sessionId:identity.recordingId, clip:identity.clip
+  }, location.origin);
+}
+
+function sameSuggestionInterval(proposal, start, end) {
+  return Math.abs(start-proposal.startS)<=.001 && Math.abs(end-proposal.endS)<=.001;
+}
+
+function registeredReviewSegments(session) {
+  return api('/api/workflow-segments?' + new URLSearchParams({session_id:session}));
+}
+
+async function addReviewSuggestions(entries, {openWorkflow=false} = {}) {
+  const session = reviewSessionId;
+  if (!entries.length || registeringSuggestion || !reviewQuality || session !== selectedSessionId ||
+      $('workflowSegmentPublish').disabled) return;
+  const active = () => reviewSessionId === session && session === selectedSessionId;
+  const showStatus = text => { if (active()) $('reviewSuggestionStatus').textContent = text; };
+  const names = new Set(reviewSegments.map(row => row.name));
+  const problems = [];
+  const saved = [];
+  registeringSuggestion = true;
+  showStatus('正在核对已登记片段…');
+  renderReviewSuggestions();
+  try {
+    const {segments:before} = await registeredReviewSegments(session);
+    for (const row of before) names.add(row.name);
+    const pending = entries.filter(({proposal}) =>
+      !before.some(row => sameSuggestionInterval(proposal, row.start_s, row.end_s)));
+    for (const [i, {proposal, index}] of pending.entries()) {
+      const name = reviewSuggestionName(index, names, proposal.prefix);
+      names.add(name);
+      showStatus('正在加入 ' + (i + 1) + ' / ' + pending.length + ' 段…');
+      try {
+        const identity = await postReviewSegment(session, name, proposal.startS, proposal.endS, 'normal',
+          {label:proposal.label, source:proposal.source || 'auto'});
+        saved.push(identity);
+        if (identity.manualEventsWarning) toast(identity.manualEventsWarning);
+      } catch (error) {
+        problems.push(name + '：' + error.message);
+      }
+    }
+    if (pending.length) notifyEgoCaptureUpdated();
+    if (active()) {
+      if (entries.length === 1 && saved.length) {
+        pendingReviewSegment = {session, name:saved[0].segmentId};
+      }
+      await loadSessionDetail(session);
+    }
+    const {segments:after} = pending.length ? await registeredReviewSegments(session) : {segments:before};
+    const registered = entries.map(({proposal}) =>
+      after.find(row => sameSuggestionInterval(proposal, row.start_s, row.end_s))).filter(Boolean);
+    const ready = registered.filter(suggestionReady).length;
+    const waiting = registered.length - ready;
+    const missing = entries.length - registered.length;
+    const parts = [ready ? ready + ' 段可在工作流查看' : '',
+      waiting ? waiting + ' 段已登记，等待 01 输入' : '',
+      missing ? missing + ' 段未加入，可重试' : ''].filter(Boolean);
+    showStatus(parts.join(' · ') + (problems.length ? '。' + problems[0] : ''));
+    if (openWorkflow && active() && !$('review').hidden && !waiting && !missing && !problems.length && ready) {
+      const completed = saved.find(item => registered.some(row => row.key === item.clip));
+      navigateToSuggestedWorkflow(completed || {recordingId:session, clip:registered[0].key});
+    }
+  } catch (error) {
+    showStatus(error.message);
+  } finally {
+    registeringSuggestion = false;
+    renderReviewSuggestions();
+  }
+}
+
+function suggestionSettings(session, revision) {
+  const key = 'ego-capture-review-merges-v1:' + session;
+  if (reviewSuggestionSettings?.key === key && reviewSuggestionSettings.revision === revision)
+    return reviewSuggestionSettings;
+  const field = $('reviewSuggestionIdle');
+  const joins = new Set();
+  let idleSeconds = Number(field.defaultValue);
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (Number.isFinite(saved?.idleSeconds))
+      idleSeconds = Math.max(0, Math.min(Number(field.max), saved.idleSeconds));
+    if (saved?.revision === revision && Array.isArray(saved.joins)) {
+      for (const boundary of saved.joins) if (typeof boundary === 'string') joins.add(boundary);
+    }
+  } catch {
+    // Editing the active review works even if browser storage is unavailable.
+  }
+  return reviewSuggestionSettings = {key,revision,joins,idleSeconds};
+}
+
+function saveSuggestionSettings(settings, message) {
+  const {key,revision,joins,idleSeconds} = settings;
+  try {
+    localStorage.setItem(key, JSON.stringify({revision, joins:[...joins], idleSeconds}));
+  } catch {
+    message = [message, '这次调整保留在当前页面'].filter(Boolean).join('。');
+  }
+  $('reviewSuggestionStatus').textContent = message;
+  renderReviewSuggestions();
+}
+
+function renderReviewSuggestions() {
+  renderReviewMarks();
+  const root = $('reviewSuggestionRows');
+  const addAll = $('reviewAddAllSuggestions');
+  const status = $('reviewSuggestionStatus');
+  addAll.hidden = true;
+  if (!reviewHasAutomatic) {
+    root.textContent = '暂无自动建议。';
+    return;
+  }
+  if (!reviewQuality || !window.TactileEventReview || !reviewFrames.length) {
+    root.replaceChildren();
+    status.textContent = !reviewQuality ? '完成 03 整理后可生成建议。'
+      : !reviewFrames.length ? '没有可回放的双目帧。' : '事件组件未加载。';
+    return;
+  }
+  const report = reviewSuggestionEvidence?.id === reviewSessionId ? reviewSuggestionEvidence.report : null;
+  if (!report) {
+    root.replaceChildren();
+    status.textContent = '等待触觉事件';
+    return;
+  }
+  const review = window.TactileEventReview;
+  const settings = suggestionSettings(reviewSessionId, report.source_revision);
+  const idle = $('reviewSuggestionIdle');
+  if (document.activeElement !== idle) idle.value = settings.idleSeconds;
+  idle.disabled = registeringSuggestion;
+  idle.onchange = () => {
+    const value = idle.valueAsNumber;
+    if (!Number.isFinite(value)) {
+      idle.value = settings.idleSeconds;
+      return;
+    }
+    settings.idleSeconds = Math.max(0, Math.min(Number(idle.max), value));
+    idle.value = settings.idleSeconds;
+    saveSuggestionSettings(settings, '');
+  };
+  const registeredInterval = proposal => reviewSegments.find(row =>
+    row.workflow && sameSuggestionInterval(proposal, row.startS, row.endS));
+  let offset = 0;
+  const entries = reviewActiveRanges.flatMap(([lo, hi], block) => {
+    const proposals = review.segmentSuggestions(
+      report, reviewSuggestionEvidence.decisions, [lo, hi], settings.idleSeconds)
+      .map(row => ({...row, startS:Math.max(lo, row.startS), endS:Math.min(hi, row.endS)}))
+      .filter(row => row.endS > row.startS);
+    const groups = review.groupSegmentSuggestions(proposals, settings.joins).map(entry => ({
+      ...entry, block, index:entry.index + offset, registered:registeredInterval(entry.proposal)
+    }));
+    offset += proposals.length;
+    return groups;
+  });
+  if (!entries.length) {
+    root.replaceChildren();
+    status.textContent = '没有检测到可建议的完整动作区间。';
+    return;
+  }
+  if (['等待触觉事件', '完成 03 整理后可生成建议。', '没有可回放的双目帧。',
+       '事件组件未加载。', '没有检测到可建议的完整动作区间。'].includes(status.textContent)) status.textContent = '';
+  const queued = entries.filter(entry => !entry.registered);
+  addAll.hidden = false;
+  addAll.disabled = registeringSuggestion || queued.length === 0;
+  addAll.textContent = queued.length ? '一键加入全部建议（' + queued.length + '）' : '全部已加入';
+  addAll.onclick = () => addReviewSuggestions(queued, {openWorkflow:true});
+  root.replaceChildren(...entries.map(({proposal,index,members,registered,block}, position) => {
+    const row = document.createElement('div');
+    row.className = 'review-suggestion';
+    row.classList.toggle('review-suggestion-previewed', Boolean(selectedReviewRange &&
+      sameSuggestionInterval(proposal, selectedReviewRange.startS, selectedReviewRange.endS)));
+    const text = document.createElement('div');
+    text.className = 'review-suggestion-copy';
+    const time = document.createElement('strong');
+    time.className = 'review-suggestion-time';
+    time.textContent = proposal.startS.toFixed(2) + '–' + proposal.endS.toFixed(2) + ' s';
+    const detail = document.createElement('span');
+    detail.className = 'muted';
+    detail.textContent = [members.length > 1 ? '合并 ' + members.length + ' 段' :
+      proposal.contactOnly ? '持续接触' : '夹持 → 释放',
+      proposal.uncertainStart || proposal.uncertainEnd ? '边界待核对' : '',
+      proposal.gap ? '中途触觉短缺' : ''].filter(Boolean).join(' · ');
+    text.append(time,detail);
+    const buttons = document.createElement('div');
+    buttons.className = 'toolbar';
+    const preview = document.createElement('button');
+    preview.type = 'button';
+    preview.className = 'small';
+    preview.textContent = '预览';
+    preview.dataset.suggestionStart = proposal.startS;
+    preview.dataset.suggestionEnd = proposal.endS;
+    preview.onclick = () => previewReviewSuggestion(proposal, registered?.name || reviewSuggestionName(index));
+    buttons.append(preview);
+    const next = entries[position + 1];
+    if (next?.block === block) {
+      const merge = document.createElement('button');
+      merge.type = 'button';
+      merge.className = 'small quiet';
+      merge.textContent = '与下一段合并';
+      merge.disabled = registeringSuggestion;
+      merge.onclick = () => {
+        settings.joins.add(review.suggestionBoundary(members.at(-1), next.members[0]));
+        const published = registered || next.registered ||
+          [...members, ...next.members].some(registeredInterval);
+        saveSuggestionSettings(settings, published ?
+          '已合并为一个新建议。已登记片段仍可在「录制分段」查看' : '已合并，可预览整个区间');
+      };
+      buttons.append(merge);
+    }
+    if (members.length > 1) {
+      const split = document.createElement('button');
+      split.type = 'button';
+      split.className = 'small quiet';
+      split.textContent = '拆回原建议';
+      split.disabled = registeringSuggestion;
+      split.onclick = () => {
+        for (let i = 1; i < members.length; i++) {
+          settings.joins.delete(review.suggestionBoundary(members[i-1], members[i]));
+        }
+        saveSuggestionSettings(settings, registered ?
+          '已拆回原建议。已登记的合并片段仍可在「录制分段」查看' : '已拆回原建议');
+      };
+      buttons.append(split);
+    }
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.className = registered ? 'small' : 'small review-suggestion-add';
+    confirm.textContent = registered ? '在工作流查看' : '确认加入工作流';
+    confirm.disabled = registeringSuggestion;
+    confirm.onclick = async () => {
+      const session = reviewSessionId;
+      if (!registered) {
+        await addReviewSuggestions([{proposal,index}]);
+        return;
+      }
+      try { await openSuggestedWorkflow(registered.workflow); }
+      catch (error) { if (reviewSessionId === session) status.textContent = error.message; }
+    };
+    buttons.append(confirm);
+    row.append(text,buttons);
+    return row;
+  }));
+}
+
 function updateReviewAnnotations() {
   const opening = $('reviewAnnotations').open;
   $('reviewOpenEvents').setAttribute('aria-expanded', String(opening));
-  $('reviewOpenEvents').textContent = opening ? '收起事件标注' : '展开事件标注';
-  if (!opening || !$('review').classList.contains('active') || !reviewSessionId) return;
-  loadManualEvents();
-  if (reviewTimeS !== null) queueRecordedPressure(reviewTimeS);
-  if ($('reviewTouchEvents').hidden) {
-    reviewEventView?.clear();
-    reviewEventView = null;
+  $('reviewOpenEvents').textContent = opening ? '收起分段建议' : '分段建议';
+  if (!$('review').classList.contains('active') || !reviewSessionId) return;
+  if ($('reviewManualEvents').open) loadManualEvents();
+  if (reviewGloveOpen() && reviewTimeS !== null) queueRecordedPressure(reviewTimeS);
+  if ($('reviewToolExtras').open && $('reviewPolicy').open) loadPolicyLabels();
+  if ((!opening && !$('reviewAutomaticEvents').open) || $('reviewAutomaticEvents').hidden) {
+    if (reviewEventView?.sid && reviewEventView.sid !== reviewSessionId) reviewEventView.clear();
     return;
   }
   if (!reviewQuality || !window.TactileEventReview) {
     reviewEventView?.clear();
     reviewEventView = null;
-    $('eventReview').textContent = reviewQuality ? '事件组件未加载。' : '完成 02 整理后再复查事件。';
+    $('eventReview').textContent = reviewQuality ? '事件组件未加载。' : '完成 03 整理后再复查事件。';
     return;
   }
   if (!reviewEventView) {
     $('eventReview').replaceChildren();
-    reviewEventView = new window.TactileEventReview($('eventReview'), seekReviewTime, {expandedList:true});
+    reviewEventView = new window.TactileEventReview($('eventReview'), seekReviewTime, {
+      compact:true,
+      expandedList:true,
+      pageSize:10,
+      onTimelineChange(report, events) {
+        reviewTouchEvents = {events, intervals:report?.intervals || []};
+        drawReviewTouchCurve();
+      },
+      onEvidence(id, report, decisions) {
+        if (id !== reviewSessionId) return;
+        reviewSuggestionEvidence = {id,report,decisions};
+        renderReviewSuggestions();
+      }
+    });
   }
   if (reviewEventView.sid !== reviewSessionId) reviewEventView.select(reviewSessionId);
   reviewEventView.setRange(selectedReviewRange ? [selectedReviewRange.startS, selectedReviewRange.endS] : null);
-  if (reviewTimeS !== null) reviewEventView.setTime(reviewTimeS);
-  if ($('reviewPolicy').open) loadPolicyLabels();
 }
 function lowerReviewFrame(time) {
   let lo=0, hi=reviewFrames.length;
@@ -2942,12 +3734,156 @@ function lowerReviewFrame(time) {
 function formatReviewTime(seconds) {
   return Number.isFinite(seconds) ? seconds.toFixed(3) + ' s' : '—';
 }
+function reviewTouchBounds() {
+  return [selectedReviewRange?.startS ?? 0, selectedReviewRange?.endS ?? reviewDuration];
+}
+function drawReviewTouchCurve() {
+  const [start, end] = reviewTouchBounds();
+  visibleReviewTouchCurves = reviewTouchCurves.map(curve => ({
+    ...curve, samples:curve.samples.filter(([time]) => time >= start && time <= end)
+  })).filter(curve => curve.samples.some(([,value]) => Number.isFinite(value)));
+  for (const hand of ['left', 'right']) {
+    const curve = visibleReviewTouchCurves.find(series => series.hand === hand);
+    const legend = $('reviewTouch-' + hand);
+    legend.hidden = !curve;
+    if (curve) legend.title = curve.aligned ? '视触校准时间' : '电脑接收时间';
+  }
+  const spans = reviewTouchEvents.intervals.filter(span => span.region === 'any_taxel' &&
+    span.start_s < end && (span.end_s ?? span.last_observed_s) > start);
+  const markers = reviewTouchEvents.events.filter(({t_s}) => t_s >= start && t_s <= end);
+  const hasCurve = visibleReviewTouchCurves.length > 0;
+  const trace = $('reviewTouchTrace');
+  trace.hidden = start >= end || (!hasCurve && !spans.length && !markers.length);
+  trace.classList.toggle('no-touch-curves', !hasCurve);
+  $('reviewTouchTitle').textContent = hasCurve ? '触觉响应' : '触觉事件';
+  $('reviewEventKey').hidden = !spans.length && !markers.length;
+  if (trace.hidden) return;
+  const canvas = $('reviewTouchCurve');
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height) return;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(ratio, ratio);
+  const xAt = time => (time - start) / (end - start) * width;
+  ctx.fillStyle = 'rgba(85, 201, 169, .13)';
+  for (const span of spans) {
+    const from = xAt(Math.max(start, span.start_s));
+    const to = xAt(Math.min(end, span.end_s ?? span.last_observed_s));
+    ctx.fillRect(from, 0, to - from, height);
+  }
+  const tickCount = width < 425 ? 2 : width < 720 ? 4 : 6;
+  const ticks = Array.from({length:tickCount + 1}, (_, index) => {
+    const fraction = index / tickCount;
+    const x = Math.max(.5, Math.min(width - .5, fraction * width));
+    ctx.strokeStyle = 'rgba(128, 159, 178, .18)';
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, height);
+    ctx.stroke();
+    const label = document.createElement('span');
+    label.style.left = (100 * fraction) + '%';
+    const time = start + fraction * (end - start);
+    const boundary = index === 0 || index === tickCount;
+    const text = boundary ? time.toFixed(3).replace(/\.?0+$/, '')
+      : time.toFixed(end - start >= 20 ? 0 : end - start >= 4 ? 1 : 2);
+    label.textContent = text + ' s';
+    return label;
+  });
+  $('reviewTouchTicks').replaceChildren(...ticks);
+  const top = 2, bottom = height - 2;
+  ctx.strokeStyle = 'rgba(128, 159, 178, .27)';
+  ctx.beginPath();
+  for (const y of [top, height / 2, bottom]) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+  }
+  ctx.stroke();
+  ctx.lineWidth = 1.5;
+  ctx.lineJoin = 'round';
+  const strokeRun = run => {
+    if (!run.length) return;
+    const [firstX, firstY] = run[0];
+    ctx.beginPath();
+    ctx.moveTo(firstX, firstY);
+    for (const [x,y] of run.slice(1)) ctx.lineTo(x,y);
+    if (run.length === 1) ctx.lineTo(firstX + 1, firstY);
+    ctx.stroke();
+    ctx.lineTo(run.at(-1)[0], bottom);
+    ctx.lineTo(firstX, bottom);
+    ctx.closePath();
+    ctx.fill();
+  };
+  for (const {hand, samples} of visibleReviewTouchCurves) {
+    const right = hand === 'right';
+    const color = right ? '170, 176, 253' : '98, 220, 194';
+    const shade = ctx.createLinearGradient(0, top, 0, bottom);
+    shade.addColorStop(0, 'rgba(' + color + ', ' + (visibleReviewTouchCurves.length > 1 ? .16 : .30) + ')');
+    shade.addColorStop(1, 'rgba(' + color + ', .035)');
+    ctx.fillStyle = shade;
+    ctx.strokeStyle = right ? '#bec3ff' : '#79ddc9';
+    ctx.setLineDash(right ? [5, 3] : []);
+    let run = [];
+    for (const [time, value] of samples) {
+      if (!Number.isFinite(value)) {
+        strokeRun(run);
+        run = [];
+      } else {
+        run.push([(time - start) / (end - start) * width, bottom - value / 100 * (bottom - top)]);
+      }
+    }
+    strokeRun(run);
+  }
+  const marksByPixel = new Map();
+  for (const event of markers) {
+    const pixel = Math.min(width - 1, Math.round(xAt(event.t_s) / 4) * 4);
+    marksByPixel.set(pixel, event.kind.endsWith('_candidate') || marksByPixel.get(pixel));
+  }
+  for (const [pixel, candidate] of marksByPixel) {
+    ctx.fillStyle = candidate ? '#f0bf62' : '#7bd6ac';
+    ctx.fillRect(pixel, 0, 2, candidate ? 11 : 6);
+  }
+  positionReviewTouchCursor(reviewTimeS);
+}
+new ResizeObserver(entries => {
+  if (entries[0].contentRect.width) drawReviewTouchCurve();
+}).observe($('reviewTouchCurve'));
+$('reviewTouchCurve').onclick = event => {
+  const [start, end] = reviewTouchBounds();
+  const box = event.currentTarget.getBoundingClientRect();
+  if (box.width && end > start) {
+    $('reviewPlayer').focus({preventScroll:true});
+    seekReviewTime(start + (end - start) * (event.clientX - box.left) / box.width);
+  }
+};
+
+function positionReviewTouchCursor(time) {
+  const cursor = $('reviewTouchCursor');
+  const [start, end] = reviewTouchBounds();
+  cursor.hidden = !Number.isFinite(time) || time < start || time > end || end <= start;
+  if (!cursor.hidden) cursor.style.left = ((time - start) / (end - start) * 100) + '%';
+  return !cursor.hidden;
+}
+
 function updateReviewCursor(time) {
   reviewTimeS = time;
-  if ($('reviewAnnotations').open) {
-    reviewEventView?.setTime(time);
-    queueRecordedPressure(time);
+  const inRange = positionReviewTouchCursor(time);
+  for (const {hand, samples} of visibleReviewTouchCurves) {
+    let lo = 0, hi = samples.length;
+    while (lo < hi) {
+      const middle = (lo + hi) >>> 1;
+      if (samples[middle][0] < time) lo = middle + 1;
+      else hi = middle;
+    }
+    const [before, after] = [samples[lo - 1], samples[lo]];
+    const nearest = !before || (after && time - before[0] > after[0] - time) ? after : before;
+    const show = inRange && nearest && Math.abs(nearest[0] - time) <= .25 && Number.isFinite(nearest[1]);
+    const value = show ? Math.round(nearest[1]) + '%' : '—';
+    const label = $('reviewTouch-' + hand).querySelector('.review-touch-value');
+    if (label.textContent !== value) label.textContent = value;
   }
+  if (reviewGloveOpen()) queueRecordedPressure(time);
 }
 function seekReviewTime(time, tolerance = .15) {
   stopReviewPlayback();
@@ -2964,7 +3900,6 @@ function seekReviewTime(time, tolerance = .15) {
       showReviewFrame(index, time);
       return;
     }
-    $('reviewSlider').value = index;
   }
   showReviewFrame(-1, time);
 }
@@ -2978,7 +3913,7 @@ async function loadPolicyLabels() {
     status.textContent = '选择已加入工作流的片段后查看。';
     return;
   }
-  if (!$('reviewAnnotations').open || !$('reviewPolicy').open) return;
+  if (!$('reviewToolExtras').open || !$('reviewPolicy').open) return;
   status.textContent = '正在查找当前片段的工作流 04 回执…';
   try {
     const result = await api('/api/policy-labels?' + new URLSearchParams(identity));
@@ -3043,30 +3978,42 @@ function selectReviewRange(range, position = null) {
   reviewFirst = range ? lowerReviewFrame(range.startS) : 0;
   reviewLast = range ? lowerReviewFrame(range.endS) - 1 : reviewFrames.length - 1;
   const count = Math.max(0, reviewLast - reviewFirst + 1);
-  const slider = $('reviewSlider');
-  slider.min = count ? reviewFirst : 0;
-  slider.max = count ? reviewLast : 0;
-  slider.value = count ? reviewFirst : 0;
-  slider.disabled = count < 2;
-  $('reviewPlay').disabled = count < 2;
   const start = range?.startS ?? 0, end = range?.endS ?? reviewDuration;
+  const slider = $('reviewSlider');
+  const qcRate = count > 1 ? (count - 1) / (reviewFrames[reviewLast].t_s - reviewFrames[reviewFirst].t_s) : 0;
+  $('reviewStereoRate').textContent = reviewStereoCache ? reviewStereoCache.fps.toFixed(1) + ' fps · 共享双目缓存'
+    : Number.isFinite(qcRate) && qcRate > 0 ? qcRate.toFixed(1) + ' fps · QC 抽样预览' : '';
+  slider.min = start;
+  slider.max = end;
+  slider.value = start;
+  slider.disabled = end <= start || (!count && !reviewTouchCurves.length && !reviewExoViews.length);
+  $('reviewPlay').disabled = count < 2;
   $('reviewTimelineStart').textContent = formatReviewTime(start);
   $('reviewTimelineEnd').textContent = formatReviewTime(end);
-  $('reviewRangeStats').textContent = formatReviewTime(start) + ' – ' + formatReviewTime(end)
-    + ' · ' + count + ' 组双目';
+  drawReviewTouchCurve();
   if (position !== null && position >= start && (range ? position < end : position <= end)) {
     seekReviewTime(position);
   } else {
     showReviewFrame(count ? reviewFirst : -1, count ? null : start);
   }
   updateReviewActions();
-  if ($('reviewAnnotations').open) updateReviewAnnotations();
+  updateReviewAnnotations();
+  if ($('reviewAnnotations').open) {
+    for (const row of $('reviewSuggestionRows').children) {
+      const button = row.querySelector('button[data-suggestion-start]');
+      row.classList.toggle('review-suggestion-previewed', Boolean(button && range &&
+        sameSuggestionInterval({startS:Number(button.dataset.suggestionStart), endS:Number(button.dataset.suggestionEnd)},
+                               range.startS, range.endS)));
+    }
+  }
 }
 function clearReviewDraft() {
   $('workflowSegmentName').value = '';
   $('workflowSegmentStart').value = '';
   $('workflowSegmentEnd').value = '';
   $('workflowSegmentCategory').value = 'normal';
+  $('workflowSegmentLabel').value = '';
+  reviewDraftSource = 'manual';
   $('workflowSegmentStatus').textContent = '';
 }
 function renderReviewSegments(segments, id, position) {
@@ -3107,6 +4054,8 @@ function chooseReviewSegment(position = null) {
   $('workflowSegmentName').value = row.name;
   $('workflowSegmentStart').value = String(row.startS);
   $('workflowSegmentEnd').value = String(row.endS);
+  $('workflowSegmentLabel').value = row.label || '';
+  reviewDraftSource = row.source || (row.guided ? 'guided' : 'manual');
   const options = [...$('workflowSegmentCategory').options];
   $('workflowSegmentCategory').value = row.category === 'attempt'
     ? (row.outcome === 'failed' ? 'miss' : 'normal')
@@ -3122,6 +4071,10 @@ $('reviewPreviewRange').onclick = () => {
   }
   if (reviewTaskRange && (start < reviewTaskRange[0] || end > reviewTaskRange[1])) {
     $('workflowSegmentStatus').textContent = '请选择正式任务内的时间。';
+    return;
+  }
+  if (!activeReviewInterval(start, end)) {
+    $('workflowSegmentStatus').textContent = '这段跨过了暂停，请在暂停前后分别选段。';
     return;
   }
   $('reviewSegment').value = '';
@@ -3257,31 +4210,42 @@ async function showReviewFrame(index, time = null) {
   // At an event between stereo exposures, all camera views follow the stereo frame actually shown.
   const exposure = frame?.t_s ?? cursor;
   const [heads, extras] = await Promise.all([
-    Promise.all(images.map((image, eye) => frame && id ? decodeReviewImage(
-      capturePath('/api/image?' + new URLSearchParams({id, image: eye === 0 ? frame.image : frame.image1})), image) : null)),
+    Promise.all(images.map((image, eye) => {
+      if (!frame || !id) return null;
+      const url = reviewStereoCache ? '/api/stereo-frame?' + new URLSearchParams({
+        id, eye, ns:eye === 0 ? frame.device_ns : frame.right_device_ns, v:reviewStereoCache.generation
+      }) : '/api/image?' + new URLSearchParams({id, image:eye === 0 ? frame.image : frame.image1});
+      return decodeReviewImage(capturePath(url), image);
+    })),
     Promise.all(exo.map(view => loadReviewExo(view, exposure))),
   ]);
   if (generation !== reviewPairGeneration || id !== reviewSessionId) return;
 
   images.forEach((image, eye) => showReviewImage(image, heads[eye]));
   exo.forEach((view, camera) => showReviewExo(view, extras[camera]));
+  reviewFrameIndex = frame ? index : -1;
   reviewFrameTimeS = frame?.t_s ?? null;
   updateReviewCursor(cursor);
   const count = Math.max(0, reviewLast - reviewFirst + 1);
-  const slider = $('reviewSlider');
-  slider.setAttribute('aria-valuetext', formatReviewTime(cursor));
-  if (frame) slider.value = index;
-  $('reviewPrevious').disabled = !count || Number(slider.value) <= reviewFirst;
-  $('reviewNext').disabled = !count || Number(slider.value) >= reviewLast;
-  $('reviewTime').textContent = formatReviewTime(cursor);
+  $('reviewPrevious').disabled = !count || (frame ? index <= reviewFirst : cursor <= reviewFrames[reviewFirst].t_s);
+  $('reviewNext').disabled = !count || (frame ? index >= reviewLast : cursor >= reviewFrames[reviewLast].t_s);
+  setReviewTimelinePosition(cursor);
   $('reviewFrameTag').textContent = (frame ? index - reviewFirst + 1 : 0) + ' / ' + count + ' 帧';
   updateReviewActions();
   $('reviewPlaybackNote').textContent = !frame || !id
     ? !id ? '' : count ? '这个时刻附近没有双目配对画面。' : '所选区间没有双目配对画面。'
-    : heads.every(Boolean)
-      ? (time !== null ? '对应画面 ' + formatReviewTime(frame.t_s) + ' · ' : '')
-        + '双目设备时间差 ' + (frame.stereo_delta_ms ?? '—') + ' ms'
-      : '一个或两个相机画面载入失败。';
+    : !heads.every(Boolean) ? '一个或两个相机画面载入失败。'
+      : time !== null && Math.abs(time - frame.t_s) >= .005 ? '对应画面 ' + formatReviewTime(frame.t_s) : '';
+  $('reviewPlaybackNote').title = Number.isFinite(frame?.stereo_delta_ms)
+    ? '双目设备时间差 ' + frame.stereo_delta_ms + ' ms' : '';
+}
+
+function setReviewTimelinePosition(time) {
+  const label = formatReviewTime(time);
+  $('reviewTime').textContent = label;
+  const slider = $('reviewSlider');
+  slider.setAttribute('aria-valuetext', label);
+  if (Number.isFinite(time)) slider.value = time;
 }
 
 function stopReviewPlayback() {
@@ -3289,46 +4253,125 @@ function stopReviewPlayback() {
   reviewPlaying = false;
   reviewPlayRun++;
   clearTimeout(reviewTimer);
-  reviewTimer = null;
-  $('reviewPlay').textContent = '播放';
+  clearTimeout(reviewSeekTimer);
+  reviewTimer = reviewSeekTimer = null;
+  $('reviewPlayText').textContent = '播放';
+  $('reviewPlayIcon').textContent = '▶';
 }
-function scheduleReviewFrame(index, run, frameShownAt) {
+
+function scheduleReviewFrame(index, run, clock) {
   if (!reviewPlaying || run !== reviewPlayRun) return;
-  const speed = Number($('reviewSpeed').value) || 1;
-  const next = index < reviewLast ? index + 1 : $('reviewLoop').checked ? reviewFirst : -1;
-  const interval = next > index ? (reviewFrames[next].t_s - reviewFrames[index].t_s) * 1000 : 200;
-  const delay = Math.max(0, Math.max(20, interval) / speed - (performance.now() - frameShownAt));
+  const atEnd = index >= reviewLast;
+  const now = performance.now();
+  const due = atEnd ? now + 200 / clock.speed :
+    clock.startedAt + (reviewFrames[index + 1].t_s - clock.startTime) * 1000 / clock.speed;
   reviewTimer = setTimeout(async () => {
     if (!reviewPlaying || run !== reviewPlayRun) return;
-    if (next < 0) { stopReviewPlayback(); return; }
-    const now = performance.now();
+    if (atEnd) {
+      if (!$('reviewLoop').checked) { stopReviewPlayback(); return; }
+      await playReviewFrom(reviewFirst, run);
+      return;
+    }
+    const time = clock.startTime + (performance.now() - clock.startedAt) * clock.speed / 1000;
+    const upper = lowerReviewFrame(time);
+    const dueIndex = reviewFrames[upper]?.t_s === time ? upper : upper - 1;
+    // Keep every visible camera on the same exposure. Skip expired preview frames at high speeds.
+    const next = Math.min(reviewLast, Math.max(index + 1, dueIndex));
     await showReviewFrame(next);
-    scheduleReviewFrame(next, run, now);
-  }, delay);
+    scheduleReviewFrame(next, run, clock);
+  }, Math.max(0, due - now));
 }
-$('reviewPlay').addEventListener('click', async () => {
+
+async function playReviewFrom(index, run) {
+  const clock = {startedAt:performance.now(), startTime:reviewFrames[index].t_s,
+    speed:Number($('reviewSpeed').value) || 1};
+  await showReviewFrame(index);
+  scheduleReviewFrame(index, run, clock);
+}
+
+function toggleReviewPlayback() {
   if (reviewPlaying) { stopReviewPlayback(); return; }
   if (reviewLast - reviewFirst < 1) return;
+  clearTimeout(reviewSeekTimer);
+  reviewSeekTimer = null;
   reviewPlaying = true;
-  $('reviewPlay').textContent = '暂停';
-  const run = ++reviewPlayRun;
-  let index = Number($('reviewSlider').value);
-  if (index >= reviewLast) index = reviewFirst;
-  const now = performance.now();
-  await showReviewFrame(index);
-  scheduleReviewFrame(index, run, now);
-});
-for (const [button,step] of [['reviewPrevious',-1], ['reviewNext',1]]) {
-  $(button).onclick = () => {
-    stopReviewPlayback();
-    showReviewFrame(Number($('reviewSlider').value) + step);
-  };
+  $('reviewPlayText').textContent = '暂停';
+  $('reviewPlayIcon').textContent = 'Ⅱ';
+  const index = reviewFrameIndex < reviewFirst ? lowerReviewFrame(reviewTimeS ?? -Infinity) : reviewFrameIndex;
+  playReviewFrom(index >= reviewLast ? reviewFirst : Math.max(reviewFirst, index), ++reviewPlayRun);
 }
+
+function stepReviewFrame(step) {
+  stopReviewPlayback();
+  if (reviewLast < reviewFirst) return;
+  const next = reviewFrameIndex >= 0 ? reviewFrameIndex + step :
+    lowerReviewFrame(reviewTimeS ?? -Infinity) + (step < 0 ? -1 : 0);
+  showReviewFrame(Math.max(reviewFirst, Math.min(reviewLast, next)));
+}
+
+$('reviewPlay').onclick = toggleReviewPlayback;
+$('reviewPrevious').onclick = () => stepReviewFrame(-1);
+$('reviewNext').onclick = () => stepReviewFrame(1);
+$('reviewSpeed').onchange = () => {
+  if (!reviewPlaying) return;
+  stopReviewPlayback();
+  toggleReviewPlayback();
+};
+const pinnedReviewPlayer = $('reviewPlayer');
+const reviewLayout = pinnedReviewPlayer.parentElement;
+const reviewFrame = document.documentElement.classList.contains('capture-embedded') ? window.frameElement : null;
+const reviewViewport = reviewFrame ? window.parent : window;
+function visibleReviewFrameTop() {
+  return reviewFrame.getBoundingClientRect().top + reviewFrame.clientTop;
+}
+let reviewViewportTick = 0;
+function syncReviewPlayerViewport() {
+  if (reviewViewportTick) return;
+  reviewViewportTick = requestAnimationFrame(() => {
+    reviewViewportTick = 0;
+    if ($('review').hidden || $('reviewContent').hidden) return;
+    const viewport = reviewViewport.visualViewport;
+    const visibleTop = viewport?.offsetTop ?? 0;
+    const visibleHeight = viewport?.height ?? reviewViewport.innerHeight;
+    if (reviewFrame) {
+      // Scrolling the outer workspace moves the iframe, while its own scroll position stays at zero.
+      reviewLayout.style.setProperty('--review-player-inset', Math.max(8, visibleTop + 8 - visibleReviewFrameTop()) + 'px');
+    }
+    reviewLayout.style.setProperty('--review-viewport-height', Math.round(visibleHeight) + 'px');
+    reviewLayout.style.setProperty('--review-player-clearance', Math.ceil(pinnedReviewPlayer.getBoundingClientRect().height) + 16 + 'px');
+  });
+}
+if (reviewFrame) reviewViewport.addEventListener('scroll', syncReviewPlayerViewport, {passive:true});
+reviewViewport.addEventListener('resize', syncReviewPlayerViewport, {passive:true});
+reviewViewport.visualViewport?.addEventListener('resize', syncReviewPlayerViewport, {passive:true});
+reviewViewport.visualViewport?.addEventListener('scroll', syncReviewPlayerViewport, {passive:true});
+new ResizeObserver(syncReviewPlayerViewport).observe(pinnedReviewPlayer);
+$('reviewPlayer').addEventListener('keydown', event => {
+  if (event.target.id === 'reviewCameraGrid' || event.ctrlKey || event.altKey || event.metaKey ||
+      (event.target.id !== 'reviewSlider' && event.target.closest('button,input,select,a,video'))) return;
+  if (event.key === ' ') {
+    if (!event.repeat) toggleReviewPlayback();
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    const step = event.key === 'ArrowLeft' ? -1 : 1;
+    if (event.shiftKey) seekReviewTime((reviewTimeS ?? reviewTouchBounds()[0]) + step * 5);
+    else stepReviewFrame(step);
+  } else if (event.key === 'Home' || event.key === 'End') {
+    stopReviewPlayback();
+    if (reviewLast >= reviewFirst) showReviewFrame(event.key === 'Home' ? reviewFirst : reviewLast);
+  } else return;
+  event.preventDefault();
+});
 $('sessionTable').addEventListener('click', event => {
   const button = event.target.closest('[data-session-id]');
   if (!button) return;
   const id = button.dataset.sessionId;
-  if (button.dataset.view === 'quality') {
+  if (button.dataset.view === 'delete') {
+    deleteSessionById(id);
+  } else if (button.dataset.view === 'workflow') {
+    const session = sessions.find(row => row.session_id === id);
+    window.parent.postMessage({type:'ego-capture-open-workflow', sessionId:id,
+                               clip:session?.workflowSegments?.[0]}, location.origin);
+  } else if (button.dataset.view === 'quality') {
     openQuality(id).catch(error => toast(error.message));
   } else if (button.dataset.view === 'intake') {
     openIntake(id).catch(error => toast(error.message));
@@ -3338,6 +4381,100 @@ $('sessionTable').addEventListener('click', event => {
 });
 $('reviewSession').onchange = event => chooseSession(event.target.value, 'review').catch(error => toast(error.message));
 $('qualitySession').onchange = event => chooseSession(event.target.value, 'quality').catch(error => toast(error.message));
+/* 标定档案 · 腕部标签: profiles (immutable, imported as JSON) and which profile each recording uses. */
+let wristArchive=null;
+function wristArchiveTime(iso){return iso?new Date(iso).toLocaleString('zh-CN',{hour12:false}):'—';}
+let wristShowHidden=false;
+function wristRecordingName(r){
+  // Human-readable recording: its name (e.g. 录制 009) or segment summary (e.g. normal-1..10), then the id.
+  const name=r.name||(r.segments?r.segments:'');
+  return (name?'<strong>'+esc(name)+'</strong><br>':'')+'<code>'+esc(r.id)+'</code>'+(r.name&&r.segments?'<br><span class="muted">'+esc(r.segments)+'</span>':'');
+}
+function wristProfileName(p){return 'v'+p.version+' · '+(p.label||p.id);}
+function renderWristArchive(){
+  const v=wristArchive;if(!v)return;
+  const statusNames = {validated:'已验证', operator_adjusted:'手动调整', draft:'草稿', archived:'已归档'};
+  const all=[...v.profiles].sort((a,b)=>Number(b.id===v.activeProfileId)-Number(a.id===v.activeProfileId)||b.version-a.version);
+  const shown=all.filter(p=>!p.hidden||wristShowHidden), hiddenCount=all.filter(p=>p.hidden).length;
+  $('wristArchiveTag').textContent=all.filter(p=>!p.hidden).length+' 份在用档案'+(hiddenCount?' · '+hiddenCount+' 份已隐藏':'');
+  const usedBy=p=>(p.usedBy||[]).map(u=>esc(u.name||u.segments||u.id)+(u.kind==='explicit'?'（指定）':'（按时间）')).join('<br>')||'<span class="muted">—</span>';
+  const rows=shown.map(p=>{
+    const active=p.id===v.activeProfileId;
+    const state=active?'新录制默认使用':statusNames[p.status]||p.status;
+    const side=p.hand==='right'?'右手':p.hand==='left'?'左手':'<span title="'+esc(p.handProblem||'')+'">手别不明</span>';
+    const tags=p.markers.map(m=>'<a href="'+capturePath('/api/handpose/marker.png?idx='+m.idx)+'" target="_blank" rel="noopener" title="打开可打印标签">ID '+m.idx+' · '+Number(m.sizeMm.toFixed(2))+' mm</a>').join(' ');
+    const actions='<button type="button" class="small quiet" data-wrist-edit="'+esc(p.id)+'">实时调整</button>'+
+      (p.canActivate&&!active?'<button type="button" class="small" data-wrist-activate="'+esc(p.id)+'">设为新录制默认</button>':'');
+    return '<tr data-active="'+active+'"'+(p.hidden?' class="wrist-hidden"':'')+'><td><strong>'+esc(wristProfileName(p))+'</strong><br><small class="muted">'+side+' · '+tags+'</small></td>'+
+      '<td>'+esc(wristArchiveTime(p.effectiveFrom))+'</td><td><span class="tag">'+esc(state)+'</span>'+(p.hidden?' <span class="muted">已隐藏</span>':'')+'</td>'+
+      '<td>'+usedBy(p)+'</td><td><div class="row-actions">'+actions+'</div></td></tr>';
+  }).join('');
+  $('wristArchiveProfiles').innerHTML=all.length?'<table class="wrist-archive-table"><thead><tr><th>标定档案</th><th>生效时间</th><th>状态</th><th>哪些录制在用</th><th>操作</th></tr></thead><tbody>'+rows+'</tbody></table>'+
+    (hiddenCount?'<button type="button" class="small quiet" data-wrist-toggle-hidden>'+(wristShowHidden?'收起已隐藏的旧档案':'显示已隐藏的 '+hiddenCount+' 份旧档案')+'</button>':'')
+    :'<p class="muted">导入档案，或从默认位置表开始。<button type="button" class="small quiet" data-wrist-edit="">实时调整</button></p>';
+  const label=id=>{const p=v.profiles.find(x=>x.id===id);return p?wristProfileName(p):id;};
+  $('wristArchiveRecordings').innerHTML=v.recordings.map(r=>{
+    const how=r.binding?.kind==='explicit'?'单独指定':r.binding?'按录制时间':'';
+    const current=r.profileId?'<strong>'+esc(label(r.profileId))+'</strong><br><span class="muted">'+how+(r.binding?.reason?' · '+esc(r.binding.reason):'')+'</span>':'<span class="warn">'+esc(r.problem||'没有适用的档案')+'</span>';
+    const segs=r.alignedSegments?r.alignedSegments+' 段'+(r.segmentsNotOnProfile?'<br><span class="warn">'+r.segmentsNotOnProfile+' 段需按当前档案重新对齐</span>':''):'—';
+    const choices=v.profiles.filter(p=>(!p.hidden||p.id===r.profileId)&&(!p.recordingIds?.length||p.recordingIds.includes(r.id)));
+    const options=['<option value="">按录制时间（默认）</option>',...choices.map(p=>'<option value="'+esc(p.id)+'"'+(r.binding?.kind==='explicit'&&r.profileId===p.id?' selected':'')+'>'+esc(wristProfileName(p))+'</option>')].join('');
+    return '<tr><td>'+wristRecordingName(r)+'</td><td>'+esc(wristArchiveTime(r.recordedAt))+'</td><td>'+current+'</td><td>'+segs+
+      '</td><td><div class="row-actions"><select data-wrist-recording="'+esc(r.id)+'" aria-label="'+esc(r.name||r.id)+' 使用的档案">'+options+'</select><button type="button" class="small" data-wrist-apply="'+esc(r.id)+'">应用</button></div></td></tr>';
+  }).join('')||'<tr><td colspan="5" class="muted">没有录制。</td></tr>';
+}
+async function loadWristArchive(){
+  try{wristArchive=await api('/api/calibration/wrist-profiles');renderWristArchive();$('wristArchiveStatus').textContent='';}
+  catch(e){$('wristArchiveStatus').textContent='档案读取失败：'+e.message;}
+}
+$('wristArchiveRefresh').onclick=loadWristArchive;
+$('wristArchiveProfiles').addEventListener('click', async event => {
+  if (event.target.closest('[data-wrist-toggle-hidden]')) { wristShowHidden = !wristShowHidden; renderWristArchive(); return; }
+  const edit = event.target.closest('[data-wrist-edit]');
+  if (edit) {
+    await showCaptureTab('directory');
+    setLiveView(true);
+    $('recordingTools').open = $('liveWristPanel').open = true;
+    window.recordingWrist?.openProfile(edit.dataset.wristEdit);
+    $('liveWristPanel').scrollIntoView({block:'nearest'});
+    return;
+  }
+  const button = event.target.closest('[data-wrist-activate]');
+  if (!button) return;
+  const profile = wristArchive?.profiles.find(p => p.id === button.dataset.wristActivate);
+  if (!profile) return;
+  button.disabled = true;
+  const status = $('wristArchiveStatus');
+  try {
+    await post('/api/handpose/wrist-assist', {action:'activate', profile_id:profile.id,
+      active_id:wristArchive.activeProfileId, sha256:profile.sha256});
+    await loadWristArchive();
+    status.textContent = '已设为在用 · ' + (profile.label || profile.id);
+  } catch (error) {
+    status.textContent = error.message;
+    button.disabled = false;
+  }
+});
+$('wristArchiveImport').onclick=()=>$('wristArchiveFile').click();
+$('wristArchiveFile').onchange=async()=>{
+  const file=$('wristArchiveFile').files[0];$('wristArchiveFile').value='';if(!file)return;
+  try{
+    if(file.size>256*1024)throw Error('档案文件应小于 256 KB');
+    let profile;try{profile=JSON.parse(await file.text());}catch{throw Error('无法读取 JSON');}
+    wristArchive=await post('/api/calibration/wrist-profiles/import',{profile});renderWristArchive();
+    $('wristArchiveStatus').textContent='已导入 '+wristArchive.imported.profileId+'（sha256 '+wristArchive.imported.sha256.slice(0,12)+'）';
+  }catch(e){$('wristArchiveStatus').textContent='导入失败：'+e.message;}
+};
+$('wristArchiveRecordings').addEventListener('click',async event=>{
+  const id=event.target.dataset?.wristApply;if(!id)return;
+  const select=[...$('wristArchiveRecordings').querySelectorAll('select')].find(s=>s.dataset.wristRecording===id);
+  event.target.disabled=true;
+  try{
+    wristArchive=await post('/api/calibration/wrist-profiles/bind',{recording_id:id,profile_id:select.value||null});renderWristArchive();
+    $('wristArchiveStatus').textContent=id+' 已改为 '+(select.value||'按录制时间')+'；请重新整理这条录制。';
+  }catch(e){$('wristArchiveStatus').textContent='修改失败：'+e.message;event.target.disabled=false;}
+});
+loadWristArchive();
 $('closeQuality').onclick = () => openIntake(selectedSessionId).catch(error => toast(error.message));
 $('qualityOpenReview').onclick = () => showCaptureTab('review');
 $('reviewOpenQuality').onclick = $('reviewStartQuality').onclick = () =>
@@ -3345,13 +4482,43 @@ $('reviewOpenQuality').onclick = $('reviewStartQuality').onclick = () =>
 $('openDeviceCalibration').onclick = () => showCaptureTab('calib');
 $('reviewOpenEvents').onclick = () => {
   $('reviewAnnotations').open = !$('reviewAnnotations').open;
-  if ($('reviewAnnotations').open && matchMedia('(max-width: 870px)').matches) {
-    $('reviewAnnotations').scrollIntoView({block:'nearest'});
+  if ($('reviewAnnotations').open) {
+    const suggestions = $('reviewAnnotations');
+    suggestions.querySelector('summary').focus({preventScroll:true});
+    syncReviewPlayerViewport();
+    requestAnimationFrame(() => {
+      if (!suggestions.open || $('review').hidden) return;
+      if (!reviewFrame) {
+        suggestions.scrollIntoView({block:'start'});
+        return;
+      }
+      const visibleTop = reviewViewport.visualViewport?.offsetTop ?? 0;
+      const clear = pinnedReviewPlayer.getBoundingClientRect().height + 20;
+      const top = suggestions.getBoundingClientRect().top + visibleReviewFrameTop() - visibleTop - clear;
+      reviewViewport.scrollBy({top});
+    });
   }
 };
 $('reviewAnnotations').addEventListener('toggle', updateReviewAnnotations);
+$('reviewAutomaticEvents').addEventListener('toggle', () => {
+  if ($('reviewAutomaticEvents').open) updateReviewAnnotations();
+});
+$('reviewManualEvents').addEventListener('toggle', () => {
+  if ($('reviewManualEvents').open) loadManualEvents();
+});
+function reviewGloveOpen() {
+  return $('reviewToolExtras').open && $('reviewGloveDetails').open;
+}
+function updateReviewGlove() {
+  queueRecordedPressure(reviewGloveOpen() ? reviewTimeS : null);
+}
+$('reviewGloveDetails').addEventListener('toggle', updateReviewGlove);
+$('reviewToolExtras').addEventListener('toggle', () => {
+  if ($('reviewGloveDetails').open) updateReviewGlove();
+  if ($('reviewToolExtras').open && $('reviewPolicy').open) loadPolicyLabels();
+});
 $('reviewPolicy').addEventListener('toggle', () => {
-  if ($('reviewPolicy').open && $('reviewAnnotations').open) loadPolicyLabels();
+  if ($('reviewPolicy').open) loadPolicyLabels();
 });
 $('deleteSession').addEventListener('click', () => deleteSessionById($('sessionSelect').value));
 $('reviewSetup').onchange = async event => {
@@ -3422,9 +4589,15 @@ $('calibOpenLive').onclick = async () => {
 };
 
 const calibrationViews = [...document.querySelectorAll('[data-calib-view]')];
+$('wristLegacyTools').addEventListener('toggle', () => {
+  if ($('wristLegacyTools').open) loadMarkerLayout();
+});
 function refreshCalibrationView() {
   const advanced = $('calib').querySelector('[data-calib-view="calibAdvanced"]');
-  if (!$('calib').hidden && advanced.getAttribute('aria-pressed') === 'true') loadMarkerLayout();
+  if (!$('calib').hidden && advanced.getAttribute('aria-pressed') === 'true') {
+    loadWristArchive();
+    if ($('wristLegacyTools').open) loadMarkerLayout();
+  }
 }
 for (const button of calibrationViews) {
   button.onclick = () => {
@@ -3447,6 +4620,10 @@ $('calibOpenSnapshot').onclick = () => {
 };
 
 
+function livePreviewVisible() {
+  return !$('live').hidden && !$('directory').hidden && !document.hidden;
+}
+
 function setLiveView(enabled) {
   $('live').hidden = !enabled;
   $('live').classList.toggle('active', enabled);
@@ -3455,8 +4632,17 @@ function setLiveView(enabled) {
   $('directoryList').hidden = enabled;
   $('recordingOptions').hidden = enabled;
 
-  if (enabled) refreshLiveSources();
-  else loadImports();
+  if (enabled) {
+    refreshLiveSources();
+    pollMeta();
+    pollTouch();
+    window.recordingWorld?.refresh();
+  } else {
+    disconnectLivePreviews();
+    window.recordingWorld?.refresh();
+    loadImports();
+  }
+  window.recordingWrist?.refresh();
   updateLiveQr();
 }
 $('captureLive').onclick = () => {
@@ -3465,6 +4651,7 @@ $('captureLive').onclick = () => {
 };
 $('liveOpenQr').onclick = () => {
   const panel = $('liveQrPanel');
+  $('recordingTools').open = true;
   panel.open = true;
   panel.scrollIntoView({block:'nearest', behavior:'smooth'});
   $('toggleLiveQr').focus({preventScroll:true});
@@ -3487,6 +4674,7 @@ async function showCaptureTab(id) {
     panel.hidden = !active;
     panel.classList.toggle('active', active);
   }
+  if (!livePreviewVisible()) disconnectLivePreviews();
   updateLiveQr();
   if (id !== 'review') {
     stopReviewPlayback();
@@ -3536,7 +4724,18 @@ window.addEventListener('message', event => {
     openSessionReview(sessionId).catch(error => toast(error.message));
   }
 });
-$('reviewSlider').addEventListener('input', e => { stopReviewPlayback(); showReviewFrame(+e.target.value); });
+$('reviewSlider').addEventListener('input', event => {
+  stopReviewPlayback();
+  reviewPairGeneration++;
+  const time = Number(event.target.value);
+  setReviewTimelinePosition(time);
+  reviewSeekTimer = setTimeout(() => seekReviewTime(time), 55);
+});
+$('reviewSlider').addEventListener('change', event => {
+  const time = Number(event.target.value);
+  if (reviewSeekTimer !== null || Math.abs((reviewTimeS ?? -Infinity) - time) >= .001)
+    seekReviewTime(time);
+});
 $('refreshCalib').addEventListener('click', loadCalibration);
 if ($('submitEyeCheck')) $('submitEyeCheck').addEventListener('click', submitEyeAssignment);
 
@@ -3650,24 +4849,57 @@ async function captureTouchBaseline() {
 }
 $('baseline').addEventListener('click', captureTouchBaseline);
 $('calibTouchBaseline').addEventListener('click', captureTouchBaseline);
-async function startRecording(mode) {
+// 触觉映射标定档 for the next recording (live hand card): '' = the latest version when capture starts. Kept across
+// reloads; locked while recording. The choice is written into the recording's binding at start (01 only reads it).
+const TOUCH_PICK_KEY = 'ego.capture.liveTouchProfile';
+async function loadLiveTouchProfiles() {
+  const select = $('liveTouchProfile');
+  if (!select) return;
+  try {
+    const card = await api('/api/calibration/touch-layouts');
+    const p = card.profile;
+    const hand = { left: '左手', right: '右手' };
+    const options = [['', p ? `最新（v${p.version}）` : '最新（尚无标定档）'],
+      ...((p && p.versions) || []).map(v => [v.id, `${p.label} v${v.version} · ${hand[p.hand] || p.hand || '左手'}`])];
+    select.replaceChildren(...options.map(([value, text]) => { const o = document.createElement('option'); o.value = value; o.textContent = text; return o; }));
+    const kept = localStorage.getItem(TOUCH_PICK_KEY) || '';
+    select.value = options.some(([value]) => value === kept) ? kept : '';
+  } catch { /* the card stays on 「最新」 */ }
+}
+$('liveTouchProfile')?.addEventListener('change', (e) => { try { localStorage.setItem(TOUCH_PICK_KEY, e.target.value); } catch {} });
+loadLiveTouchProfiles();
+// 头戴双目标定档 version for the next recording ('' = the headset's latest when capture starts). Locked while
+// recording; sent as head_stereo_version and bound to the recording at start (01 only reads that binding).
+const HEAD_STEREO_PICK_KEY = 'ego.capture.liveHeadStereoProfile';
+async function loadLiveHeadStereoProfiles() {
+  const select = $('liveHeadStereoProfile');
+  if (!select) return;
+  try {
+    const card = await api('/api/calibration/head-stereo');
+    const latest = card.latest;
+    const options = [['', latest ? `最新（v${latest.version}）` : (card.serial ? '最新（尚无标定档，用出厂值）' : '最新')],
+      ...(card.versions || []).filter(v => !v.error).map(v => [String(v.version), `v${v.version} · 基线 ${Number(v.baselineMm).toFixed(1)} mm`])];
+    select.replaceChildren(...options.map(([value, text]) => { const o = document.createElement('option'); o.value = value; o.textContent = text; return o; }));
+    let kept = '';
+    try { kept = localStorage.getItem(HEAD_STEREO_PICK_KEY) || ''; } catch {}
+    select.value = options.some(([value]) => value === kept) ? kept : '';
+  } catch { /* stays on 「最新」 */ }
+}
+$('liveHeadStereoProfile')?.addEventListener('change', (e) => { try { localStorage.setItem(HEAD_STEREO_PICK_KEY, e.target.value); } catch {} });
+window.addEventListener('head-stereo-updated', loadLiveHeadStereoProfiles);
+loadLiveHeadStereoProfiles();
+async function startRecording() {
   if (recordStartPending || state?.recording) return;
   const blocker = recordingBlocker();
   if (blocker) return toast(blocker);
   recordStartPending = true;
   setRecordingButtons(false);
   try {
-    if (mode === 'quick') {
-      const name = $('recordingName').value.trim();
-      activeCaptureName = name || nextCaptureName;
-      await post('/api/record/quick', {name,
-        contact_calibration: Boolean(state?.contact_calibration_supported && $('contactCalibrationEnabled').checked)});
-    } else {
-      await post(mode === 'unlimited' ? '/api/record/start-unlimited' : '/api/record/start', {
-        object_id: $('objectId').value.trim(), scene_id: $('sceneId').value.trim(),
-        material: $('material').value, split: $('split').value
-      });
-    }
+    const recording_world = await window.recordingWorld?.startSettings();
+    const name = $('recordingName').value.trim();
+    activeCaptureName = name || nextCaptureName;
+    await post('/api/record/quick', {name, recording_world, touch_map_id: $('liveTouchProfile')?.value || null,
+      head_stereo_version: Number($('liveHeadStereoProfile')?.value) || null});
     toast('录制已开始');
     await pollState();
   } catch (e) { toast(e.message); }
@@ -3676,18 +4908,18 @@ async function startRecording(mode) {
     setRecordingButtons(Boolean(state?.recording));
   }
 }
-$('startRecord').addEventListener('click', () => startRecording('quick'));
-$('startDetailedRecord').addEventListener('click', () => startRecording('details'));
-$('startUnlimitedRecord').addEventListener('click', () => startRecording('unlimited'));
-$('stopRecord').addEventListener('click', async () => {
+$('recordToggle').addEventListener('click', () => state?.recording ? stopRecording() : startRecording());
+async function stopRecording() {
+  const sessionId = state?.recording?.session_id;
+  if (!sessionId || recordStopPending || recordControlPending) return;
+  recordStopPending = true;
+  setRecordingButtons(true);
   try {
-    if (window.guidedCapture && window.guidedCapture.ownsRecording()) {
-      await window.guidedCapture.finish(); return;
-    }
-    const r = await post('/api/record/stop');
+    const r = await post('/api/record/stop', {session_id:sessionId});
     // A status request sent before stopping can still return the previous recording.
     liveQrRecordingRevision++;
     setLiveQrRecording(false);
+    if (state?.recording?.session_id === sessionId) state.recording = null;
     if (r.session_id) {
       requestedReviewSession = r.session_id;
       notifyEgoCaptureUpdated();
@@ -3700,18 +4932,34 @@ $('stopRecord').addEventListener('click', async () => {
     if (r.session_id) await openIntake(r.session_id);
   }
   catch (e) { toast(e.message); }
-});
-const marker = (kind) => async () => { try { await post('/api/marker', { kind }); toast('已标记'); } catch (e) { toast(e.message); } };
-$('contactMarker').addEventListener('click', marker('operator_contact'));
-$('releaseMarker').addEventListener('click', marker('operator_release'));
-$('replay').addEventListener('click', async () => { try { await post('/api/replay', {}); toast('历史相机回放中（无配对触觉）'); } catch (e) { toast(e.message); } });
-$('liveMode').addEventListener('click', async () => { try { await post('/api/live', {}); } catch (e) { toast(e.message); } });
+  finally {
+    await pollState();
+    recordStopPending = false;
+    setRecordingButtons(Boolean(state?.recording));
+  }
+}
 $('process').addEventListener('click', async () => {
   const id = qualitySessionId;
   if (!id || id !== selectedSessionId) return;
   renderQualityJob(state?.job, true);
   try {
     const job = await post('/api/process', { session_id:id });
+    if (selectedSessionId === id) renderQualityJob(job);
+    void loadSessions().catch(() => {});
+    await pollState();
+  } catch (error) {
+    if (selectedSessionId === id) {
+      renderQualityJob(state?.job);
+      $('qcJobMessage').textContent = error.message;
+    }
+  }
+});
+$('cancelQc').addEventListener('click', async () => {
+  const id = qualitySessionId;
+  if (!id || id !== selectedSessionId || $('cancelQc').disabled) return;
+  $('cancelQc').disabled = true;
+  try {
+    const job = await post('/api/process/cancel', {session_id:id});
     if (selectedSessionId === id) renderQualityJob(job);
     await pollState();
   } catch (error) {
@@ -3742,19 +4990,9 @@ $('exportBtn').addEventListener('click', async () => {
     button.disabled = false;
   }
 });
-/* ---- split polling loops (2026-09-17) ----
-   Before: one setInterval(poll, 600) fetched the heavy /api/state for
-   everything, throttling both live preview and tactile display to ~1.6 Hz.
-   Now:
-     - pollMeta   (~70 ms): tiny /api/live/meta + fresh JPEG frames per camera.
-     - pollTouch  (~50 ms): cursor drain of /api/live/touch (server samples
-       ~20 Hz), so short presses survive; sensor bars/badge update here too.
-     - pollState  (2 s):    full /api/state for device status, link counters,
-       pose message, job panel, sessions stats.
-   Each loop has an in-flight guard; UI shows 数据过期 flags when a loop
-   keeps failing. Raw capture is untouched (server-side only). */
+/* Camera images stream independently. Polling only handles device and recording state. */
 const touchBuf = [];                     // drained [seq, mono, score] samples
-let touchCursor = 0;
+let touchCursor = 0, lastQuickTouchDraw = 0, lastTouchDetailDraw = 0;
 let metaBusy = false, touchBusy = false, stateBusy = false;
 let metaStaleSince = 0, touchStaleSince = 0, stateStaleSince = 0;
 
@@ -3773,84 +5011,174 @@ function safeRender(label, fn) {
   try { fn(); } catch (e) { console.error(label + ' 渲染失败：', e); }
 }
 
+function updatePreviewText(el, value) {
+  if (el.textContent !== value) el.textContent = value;
+}
+
+function disconnectLivePreviews() {
+  for (const id of ['cam0', 'cam1', 'exoPreview1', 'exoPreview2', 'exoPreview3']) {
+    const img = $(id);
+    if (img.hasAttribute('src')) img.removeAttribute('src');
+    delete img.dataset.stream;
+    delete img.dataset.frame;
+  }
+}
+
+function updatePreviewStream(img, role, overlay, available) {
+  img.hidden = !available;
+  const stream = role + (overlay ? '-pose' : '');
+  if (!available) {
+    if (img.hasAttribute('src')) img.removeAttribute('src');
+    delete img.dataset.stream;
+  } else if (img.dataset.stream !== stream && performance.now() >= Number(img.dataset.retryAt || 0)) {
+    img.dataset.stream = stream;
+    img.src = capturePath('/preview/live/' + role + '.mjpg?open=' + Date.now() + (overlay ? '&overlay=pose' : ''));
+  }
+}
+
+function updateCameraPreview(cam, available, meta) {
+  const img = $('cam' + cam), empty = $('empty' + cam);
+  const overlay = cam === 0 && $('livePoseOverlay').checked && Boolean(meta.vision_sides?.length);
+  updatePreviewStream(img, cam, overlay, available);
+  empty.hidden = available;
+  const resolution = $('resolution' + cam);
+  if (!available) {
+    const message = state?.camera?.message;
+    updatePreviewText(empty, !state?.camera?.connected && message ? message : '等待相机画面');
+    updatePreviewText(resolution, '');
+    return;
+  }
+  const size = meta.preview_size?.[cam] || meta.cam_shape[cam];
+  const hz = (meta.preview_hz || [])[cam] || 0;
+  updatePreviewText(resolution,
+    (size ? size.join('×') + ' · ' : '') + (overlay ? '视觉关键点' : hz ? hz.toFixed(0) + ' fps' : '实时'));
+}
+
+for (const id of ['cam0', 'cam1', 'exoPreview1', 'exoPreview2', 'exoPreview3']) {
+  const image = $(id);
+  image.addEventListener('error', () => {
+    if (!image.dataset.stream) return;
+    delete image.dataset.stream;
+    image.dataset.retryAt = String(performance.now() + 400);
+  });
+}
+
+const liveVisionInputs = {Left:$('liveVisionLeft'), Right:$('liveVisionRight')};
+let visionChange = false, visionSides = [], visualHits = [];
+function renderLiveVision() {
+  for (const [side, input] of Object.entries(liveVisionInputs)) {
+    input.disabled = visionChange || Boolean(state?.recording_blocker?.startsWith('当前为离线'));
+    input.checked = visionSides.includes(side);
+  }
+  $('livePoseOverlay').disabled = !visionSides.length;
+  const text = !visionSides.length ? '已关闭' : visualHits.length ?
+    '已识别' + visualHits.map(side => side === 'Left' ? '左手' : '右手').join('、') : '等待手入画';
+  dot($('poseDot'), visionSides.length ? (visualHits.length ? 'ok' : 'warn') : '');
+  updatePreviewText($('poseStatus'), text);
+}
+for (const input of Object.values(liveVisionInputs)) {
+  input.onchange = async () => {
+    const sides = Object.keys(liveVisionInputs).filter(side => liveVisionInputs[side].checked);
+    visionChange = true;
+    for (const control of Object.values(liveVisionInputs)) control.disabled = true;
+    try {
+      const result = await post('/api/live/vision', {sides});
+      visionSides = result.sides;
+      visualHits = [];
+    } catch (error) { toast(error.message); }
+    finally {
+      visionChange = false;
+      renderLiveVision();
+      pollMeta();
+    }
+  };
+}
+$('livePoseOverlay').onchange = pollMeta;
+document.addEventListener('visibilitychange', () => {
+  if (livePreviewVisible()) {
+    pollMeta();
+    pollTouch();
+  } else disconnectLivePreviews();
+});
+
 async function pollMeta() {
-  if (metaBusy) return; metaBusy = true;
+  if (metaBusy || (!livePreviewVisible() && !state?.recording)) return;
+  metaBusy = true;
   const recordingRevision = liveQrRecordingRevision;
   let recording = null;
   try {
     const m = await api('/api/live/meta');
+    if (recordingRevision !== liveQrRecordingRevision) return;
     recording = Boolean(m.recording);
+    const changed = metaStaleSince || state?.mode !== m.mode || state?.recording?.session_id !== m.recording?.session_id ||
+      state?.recording?.paused !== m.recording?.paused || (m.next_name && m.next_name !== nextCaptureName);
     metaStaleSince = 0;
     const replaying = m.mode === 'replay';
-    $('modeTag').textContent = replaying ? '回放模式（无触觉）' : '实时模式';
-    $('modeBadge').textContent = replaying ? '离线回放' : '实时';
-    $('notice').textContent = m.notice || '';
+    updatePreviewText($('modeTag'), replaying ? '回放模式（无触觉）' : '实时模式');
+    updatePreviewText($('notice'), m.notice || '');
     if (state) { state.mode = m.mode; state.recording = m.recording; }
-    const rec = m.recording;
     if (m.next_name) nextCaptureName = m.next_name;
-    if (rec) {
-      $('recordTimer').textContent = rec.seconds.toFixed(1) + ' s · ' + fmtBytes(rec.bytes);
-      setRecordingButtons(true);
-      $('recordingInfo').textContent = rec.name || activeCaptureName || '会话 ' + rec.session_id;
-    } else {
-      $('recordTimer').textContent = '未录制';
-      setRecordingButtons(false);
-      $('recordingInfo').textContent = '';
+    const rec = m.recording;
+    updatePreviewText($('recordTimer'), rec ? formatRecordTimer(rec) : '未录制');
+    updatePreviewText($('recordingInfo'), rec ? rec.name || activeCaptureName || '会话 ' + rec.session_id : '');
+    if (changed) setRecordingButtons(recording);
+    if (!livePreviewVisible()) return;
+    if (!visionChange && Array.isArray(m.vision_sides)) {
+      visionSides = m.vision_sides;
+      visualHits = m.vision_detected || [];
+      renderLiveVision();
     }
-    if ($('live').hidden || $('directory').hidden) return;
-    for (const cam of [0, 1]) {
-      const img = $('cam' + cam), empty = $('empty' + cam);
-      if (m.previews_present[cam] && !replaying) {
-        img.src = capturePath('/frame/' + cam + '.jpg?t=' + m.server_mono_ns);
-        img.style.display = 'block'; empty.style.display = 'none';
-        const hz = (m.preview_hz || [])[cam] || 0;
-        $('resolution' + cam).textContent =
-          (m.cam_shape[cam] ? m.cam_shape[cam][0] + 'x' + m.cam_shape[cam][1] + ' · ' : '') +
-          '实测 ' + hz.toFixed(0) + ' fps（显示流）';
-      } else {
-        img.removeAttribute('src');
-        img.style.display = 'none'; empty.style.display = 'block';
-        const message = state?.camera?.message;
-        empty.textContent = !state?.camera?.connected && message ? message : '等待相机画面';
-        $('resolution' + cam).textContent = '—';
-      }
-    }
+    window.recordingWorld?.updateEyeLabels(m.physical_eyes);
+    window.recordingWorld?.updateExoSources(replaying ? {} : m.exo || {}, replaying ? [] : m.preview_hz);
+    for (const cam of [0, 1]) updateCameraPreview(cam, m.previews_present[cam] && !replaying, m);
     for (let i = 1; i <= 3; i++) {
       const info = m.exo?.['exo' + i];
       const img = $('exoPreview' + i), empty = $('exoEmpty' + i), status = $('exoStatus' + i);
-      const visible = Boolean(info?.ready && info.preview_id && !replaying);
-      if (visible && img.dataset.frame !== String(info.preview_id)) {
-        img.dataset.frame = String(info.preview_id);
-        img.src = capturePath('/frame/exo' + i + '.jpg?t=' + info.preview_id);
-      } else if (!visible) {
-        img.removeAttribute('src');
-        delete img.dataset.frame;
-      }
-      img.hidden = !visible;
+      const visible = Boolean(info?.ready && info.preview_id && !replaying && !$('recordingExoFeed' + i).hidden);
+      updatePreviewStream(img, 'exo' + i, false, visible);
       empty.hidden = visible;
-      empty.textContent = info?.error ? '无法读取所选来源' : info ? '等待相机画面' : '选择相机后预览';
-      status.textContent = visible ? info.shape.join(' × ') : info?.error ? '连接异常' : info ? '连接中' : '未使用';
-      status.title = info?.error || '';
+      updatePreviewText(empty, info?.error ? '无法读取所选来源' : info ? '等待相机画面' : '选择相机后预览');
+      updatePreviewText(status, visible ? info.shape.join(' × ') : info?.error ? '连接异常' : info ? '连接中' : '未使用');
+      const title = info?.error || '';
+      if (status.title !== title) status.title = title;
     }
   } catch (e) {
     if (!metaStaleSince) metaStaleSince = Date.now();
   } finally {
-    if (recordingRevision === liveQrRecordingRevision) setLiveQrRecording(recording);
+    if (recording !== null && recordingRevision === liveQrRecordingRevision) setLiveQrRecording(recording);
     markStale(metaStaleSince, 'previewStale');
     metaBusy = false;
   }
 }
 
 async function pollTouch() {
-  if (touchBusy) return; touchBusy = true;
+  const detail = $('recordingTools').open && $('liveMore').open;
+  const now = performance.now();
+  if (touchBusy || !livePreviewVisible()) return;
+  touchBusy = true;
   try {
-    const t = await api('/api/live/touch?cursor=' + touchCursor);
+    const t = await api(detail ? '/api/live/touch?cursor=' + touchCursor : '/api/live/touch?compact=1');
     touchStaleSince = 0;
+    if (!livePreviewVisible()) return;
+    window.recordingWorld?.updateGloveJoints(t.joints || {});
+    if (!detail) {
+      if (now - lastQuickTouchDraw >= 130) {
+        lastQuickTouchDraw = now;
+        renderQuickGlove(t.glove, t.glove?.stale);
+        renderQuickGlove(t.glove_right, t.glove_right?.stale, true);
+      }
+      markStale(0, 'touchStale');
+      return;
+    }
     touchCursor = t.cursor;
     if (t.window_reset) touchBuf.length = 0;
     for (const s of t.samples) touchBuf.push(s);
     while (touchBuf.length > 600) touchBuf.shift();
-    if ($('liveMore').open && !$('live').hidden && !$('directory').hidden) drawTouch(touchBuf);
+    const drawDetails = now - lastTouchDetailDraw >= 120;
+    if (drawDetails) {
+      lastTouchDetailDraw = now;
+      drawTouch(touchBuf);
+    }
     if (t.glove_right && state) {
       state.glove_right = t.glove_right;
       if (!$('live').hidden && !$('directory').hidden)
@@ -3866,7 +5194,7 @@ async function pollTouch() {
         : (g.calibrating ? '正在采集基线…' : g.pressure ? '原始触觉数据' : '等待数据');
       // Primary output first: the 24 joint angles and the 25-point skeleton must
       // render even if an auxiliary panel below throws (see safeRender note).
-      renderJointCommand(g);
+      if (drawDetails) renderJointCommand(g);
       // 25-point skeleton: the wireframe viewport is the primary pose output,
       // the numeric node rows live in the collapsed <details> below it.
       // The cam0 mode draws from its own cached payload, so it must redraw even while the glove
@@ -3876,8 +5204,9 @@ async function pollTouch() {
       // text forever, which is the silent case the card exists to remove.
       if (g.skeleton_pose || handView.frame === 'cam0' || handPoseStallReason()) safeRender('手部骨骼可视化', () => {
         drawHandSkeleton(g.skeleton_pose || null);
-        renderHandReadout(g.skeleton_pose || null);
+        if (drawDetails) renderHandReadout(g.skeleton_pose || null);
       });
+      if (!drawDetails) return;
       if (handView.frame === 'cam0') safeRender('双眼投影检查', () => drawHandStereo());
       if (g.values) safeRender('传感器条', () => drawSensors(Object.assign({}, state.glove, g)));
       if (g.pressure) safeRender('压感网格', () => drawPressure(g.pressure));
@@ -3903,18 +5232,44 @@ async function pollTouch() {
   }
 }
 
+// 2026-12-01 (load time): the capture page lives in a hidden iframe while the workbench shows another node; poll the
+// station state every 2 s only while visible or recording, else every 10 s (keeps the single page server free).
+let lastStatePoll = 0;
+function captureHidden() {
+  try { return document.hidden || Boolean(window.frameElement && window.frameElement.offsetParent === null); }
+  catch { return document.hidden; }
+}
 async function pollState() {
-  if (stateBusy) return; stateBusy = true;
+  if (stateBusy) return;
+  if (captureHidden() && !state?.recording && state?.job?.status !== 'running' && performance.now() - lastStatePoll < 10000) return;
+  lastStatePoll = performance.now();
+  stateBusy = true;
   try {
-    state = await api('/api/state');
+    const recordingRevision = liveQrRecordingRevision;
+    const next = await api('/api/state');
+    if (recordingRevision !== liveQrRecordingRevision) return;
+    const reconnected = Boolean(stateStaleSince || (TOKEN && TOKEN !== next.token));
+    state = next;
+    setLiveQrRecording(Boolean(state.recording));
     $('standaloneLinks').hidden = !state.standalone;
     for (const advanced of document.querySelectorAll('[data-full-workflow]')) {
       advanced.hidden = Boolean(state.standalone);
     }
+    const touchLayout = $('touchLayoutEditor');
+    if (!state.standalone && touchLayout && window.EgoTouchLayout && !touchLayout.dataset.mounted) {
+      touchLayout.dataset.mounted = 'true';
+      window.EgoTouchLayout.mount(touchLayout, {apiBase:'.'});
+    }
     TOKEN = state.token;
     stateStaleSince = 0;
     renderState();
-  } catch (e) { if (!stateStaleSince) stateStaleSince = Date.now(); setRecordingButtons(Boolean(state?.recording)); }
+    if (reconnected) void loadSessions({refreshDetail:true}).catch(() => {});
+  } catch (e) {
+    if (!stateStaleSince) stateStaleSince = Date.now();
+    $('jobPanel').classList.add('hidden');
+    setRecordingButtons(Boolean(state?.recording));
+    if (!$('quality').hidden) renderQualityJob(state?.job);
+  }
   finally { stateBusy = false; }
 }
 
@@ -3927,8 +5282,8 @@ pollState().then(async () => {
     await window.openContactCalibration?.(selectedSessionId, {firstPart:true});
   }
 }).catch(error => toast(error.message));
-setInterval(pollMeta, 70);      // ≈14 Hz meta poll; actual fps is capped by the
-setInterval(pollTouch, 50);     // server preview encoder / glove sample rate
+setInterval(pollMeta, 200);
+setInterval(pollTouch, 50);
 setInterval(pollState, 2000);
 
 /* ---- 04 glove channel-localization probe (UA-P2-04) ----
