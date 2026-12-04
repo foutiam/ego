@@ -128,6 +128,132 @@
   },
   {
     "source": null,
+    "dest": "capture/images/00-device-diagnostics.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/00-devices.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/00-exo-station.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/00-head-stereo.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/00-mapping-versions.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/00-tactile-map.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/00-tap-screen.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/00-timing.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/01-glove-preview.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/01-live.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/01-qr.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/01-sources-board.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/01-wrist.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/02-import.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/03-qc.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/04-suggestions.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/04-timeline.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/images/04-workflow-input.png",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
     "dest": "capture/configs/capture_config.json.example",
     "owner": "capture",
     "closure": false,

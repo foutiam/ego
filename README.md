@@ -37,6 +37,12 @@ $python = Join-Path $env:EGO_CODE_ROOT 'runtime/envs/ego-capture/python.exe'
 | [03 整理与验收](capture/README.md#03-整理与验收) | 为这条录制运行 QC。检查双目回放、手套、对时和定位，完成后点「去选段」。 |
 | [04 选段与交接](capture/README.md#04-选段与交接) | 用滚轮和分段手柄复核动作，登记所选片段，再到物理交互工作流 01 查看。 |
 
+## 操作截图
+
+[查看按步骤排列的 00–04 截图与操作说明](capture/README.md)。下面是录制 **016** 的 04 页面。双目、EXO 和触觉曲线随同一条时间轴回放，已交接的片段也标在时间轴上。
+
+![04 选段与交接的多视角回放和编辑时间轴](capture/images/04-timeline.png)
+
 ## 按需安装处理节点
 
 已交付的 01 可以直接查看。要继续物体和手部处理，按需要安装 02、03、1.5 或 06。04 提供 Isaac Sim 环境说明，05 是后续占位。[各节点的版本、官方来源、获取位置和验证命令](docs/envs.md) · [数据位置](docs/storage.md) · [完整节点图](pipeline.json)
