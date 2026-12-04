@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from . import ego_head_world as head, live_alignment, marker_layout, world_frame, wrist_profiles
-from . import exo_station, recording_mono_exo
+from . import exo_station, recording_mono_exo, head_stereo_profiles
 from .exo_calibration import validate_board_square
 from .fiducial_registration import detect_marker
 from .hand_openxr_tracking import matrix_to_quaternion_xyzw
@@ -599,11 +599,10 @@ class RecordingWorld:
         if session:
             profile = wrist_profiles.resolve(session.path, root=self.app.root)
             layouts = session.metadata.get('wristMarkerLayouts', {})
+            if profile:
+                layouts = {**layouts, **wrist_profiles.layouts(profile)}
         else:
-            profile = wrist_profiles.current(self.app.root)
-            layouts = {}
-        if profile:
-            return wrist_profiles.layouts(profile)
+            layouts = wrist_profiles.station_layouts(self.app.root)
         if not layouts and marker_layout.layout_path(self.app.root).is_file():
             layout = marker_layout.load_layout(self.app.root)
             layouts = {'left': {'frame': layout['frame'], 'markers': layout['markers']}}
@@ -680,6 +679,8 @@ class RecordingWorld:
         last_inputs = None
         last_world_preview = None
         last_layout_time = -float('inf')
+        optics_key = stereo_profile = optics_error = None
+        last_optics_check = -float('inf')
         saved_anchor = None
         layouts = {}
         last_mono_sample = ()
@@ -727,6 +728,21 @@ class RecordingWorld:
                 last_mono_sample = ()
                 camera_locator = EgoLocator(config)
                 last_context = context
+            # Use the same calibrated optics as the wrist editor. During capture
+            # the recording's binding takes precedence over the station's latest.
+            serial = head_stereo_profiles.profile_serial(identity)
+            key = (generation, serial, session.id if session else None)
+            if key != optics_key or (now - last_optics_check >= 1 and (not session or not stereo_profile)):
+                optics_key, last_optics_check = key, now
+                try:
+                    if session:
+                        binding = head_stereo_profiles.resolve(session.id)
+                        stereo_profile = binding['body'] if binding else None
+                    else:
+                        stereo_profile = head_stereo_profiles.latest(serial) if serial else None
+                    optics_error = None
+                except (ValueError, KeyError, OSError) as exc:
+                    stereo_profile, optics_error = None, str(exc)
             camera_stream = (generation, identity.get('boot_unix_seconds'))
             if camera_stream != last_camera_stream:
                 locator.reset_temporal()
@@ -776,7 +792,8 @@ class RecordingWorld:
             editor_frame = None
             frame = {}
             world_from_cam0 = None
-            inputs = (generation, reported, transforms, identity, wrist_revision, want_world)
+            inputs = (generation, reported, transforms, identity, wrist_revision, want_world,
+                      stereo_profile and stereo_profile['sha256'], optics_error)
             try:
                 if mode != 'live':
                     raise ValueError('返回实时模式后可定位')
@@ -815,6 +832,12 @@ class RecordingWorld:
                 anchor_ready = session is None or recorded_keyframe_ready(keyframes, selected, session.id)
                 if not anchor_ready:
                     diagnostics['anchorDeferred'] = 'before_first_recorded_keyframe'
+                if optics_error:
+                    raise ValueError(optics_error)
+                if stereo_profile:
+                    calibrated = head_stereo_profiles.apply_profile(
+                        dict(reported=reported, reported_transforms=transforms, camera_identity=identity), stereo_profile)
+                    reported, transforms = calibrated['reported'], calibrated['reported_transforms']
                 pose, _ = tracker.locate(selected, reported, transforms, identity, now,
                                          frame=frame if layouts else None, board_preview=want_board_preview,
                                          camera_only=not want_world, diagnostics=diagnostics,
@@ -856,6 +879,13 @@ class RecordingWorld:
                 try:
                     wrists, skeleton_by_side = paired_hands(frame, layouts, skeletons, a['host_ns'])
                     result['cameraHands'] = live_alignment.place_hands(wrists, layouts, skeleton_by_side, np.eye(4))
+                    for side, hand in result['cameraHands'].items():
+                        if not hand.get('wrist'):
+                            ids = {row['idx'] for row in layouts[side]['markers']}
+                            hand['imageTagsByEye'] = [
+                                [(np.asarray(tag['corners_px']).reshape(4, 2) / gray.shape[1::-1]).round(5).tolist()
+                                 for tag in tags if tag['id'] in ids]
+                                for gray, tags in zip(frame['grays'], frame['tags'])]
                     if world_from_cam0 is not None:
                         result['hands'] = live_alignment.place_hands(wrists, layouts, skeleton_by_side, world_from_cam0)
                     elif want_world and last_world_preview is not None and any(

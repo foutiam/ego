@@ -50,7 +50,7 @@ def cell_name(cell):
     return f'{row}{col}（第 {y + 1} 行第 {x + 1} 列）'
 
 
-def board_tilt(corners, obj_points, K, D):
+def board_tilt(corners, obj_points, K, D, *, pinhole=False):
     """(side deg, height deg, distance m) of the camera relative to the board, from cam0 (fisheye PnP), or None.
     side < 0: the camera looks at the board from the board's left side ('left'), > 0 from its right side; height < 0:
     the camera is on the side of the board's top edge (对面, 'up'), > 0 on its bottom-edge side (the person's side,
@@ -60,16 +60,55 @@ def board_tilt(corners, obj_points, K, D):
     if len(ids) < 6:
         return None
     px = np.asarray([corners[i] for i in ids], float).reshape(-1, 1, 2)
-    und = cv2.fisheye.undistortPoints(px, K, D).reshape(-1, 2)
+    undistort = cv2.undistortPoints if pinhole else cv2.fisheye.undistortPoints
+    und = undistort(px, K, D).reshape(-1, 2)
     ok, rvec, tvec = cv2.solvePnP(np.asarray([obj_points[i] for i in ids], float), und, np.eye(3), None,
                                   flags=cv2.SOLVEPNP_IPPE)
-    if not ok:
+    if not ok or not np.isfinite(rvec).all() or not np.isfinite(tvec).all():
         return None
-    n = cv2.Rodrigues(rvec)[0][:, 2]
-    n = n if n[2] < 0 else -n                                   # normal toward the camera
-    yaw = float(np.degrees(np.arctan2(-n[0], -n[2])))
-    pitch = float(np.degrees(np.arctan2(-n[1], -n[2])))
-    return yaw, pitch, float(np.linalg.norm(tvec))
+    center = -cv2.Rodrigues(rvec)[0].T @ tvec.reshape(3) - obj_points.mean(axis=0)
+    if not np.isfinite(center).all() or center[2] >= 0:
+        return None
+    yaw, pitch = np.degrees(np.arctan2(center[:2], -center[2]))
+    return float(yaw), float(pitch), float(np.linalg.norm(center))
+
+
+class BoardGuide:
+    """Fit a preview-only pinhole model from distinct planar views. The final stereo fit uses its own model."""
+    def __init__(self, objects):
+        self.objects = objects
+        self.views = []
+        self.model = None
+
+    def observe(self, corners, size):
+        ids = sorted(i for i in corners if 0 <= i < len(self.objects))
+        if len(ids) < MIN_CORNERS:
+            return self.model
+        obj = self.objects[ids].astype(np.float32)
+        px = np.float32([corners[i] for i in ids])
+        H, _ = cv2.findHomography(obj[:, :2], px)
+        if H is None:
+            return self.model
+        footprint = cv2.perspectiveTransform(self.objects[:, :2].astype(np.float32).reshape(-1, 1, 2), H)
+        # A user can tilt around the board centre while keeping it centred in the image.
+        # Compare motion with the board's image extent, not the full sensor width.
+        min_motion = max(2., .02 * np.linalg.norm(np.ptp(footprint[:, 0, :], axis=0)))
+        if any(np.mean(np.linalg.norm(footprint - old, axis=2)) < min_motion for old, _, _ in self.views):
+            return self.model
+        self.views.append((footprint, obj, px))
+        self.views = self.views[-12:]
+        if len(self.views) < 4:
+            return self.model
+        try:
+            rms, K, D, _, _ = cv2.calibrateCamera(
+                [row[1] for row in self.views], [row[2] for row in self.views], size, None, None,
+                flags=cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_ASPECT_RATIO |
+                      cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3)
+        except cv2.error:
+            return self.model
+        if rms < 3 and .15 * size[0] < K[0, 0] < 4 * size[0] and np.isfinite(D).all():
+            self.model = K, D
+        return self.model
 
 
 def view_text(distance, yaw, pitch):
@@ -123,12 +162,13 @@ class Progress:
         return {k: v.get(k) for k in ('completion', 'goalsMet', 'cells', 'distance', 'tilt', 'pairs', 'kept', 'both',
                                       'elapsedS', 'missing', 'stopReason')}
 
-    def callback(self, detect, obj_points=None, intrinsics=None):
+    def callback(self, detect, obj_points=None, intrinsics=None, *, estimate_intrinsics=False):
         """collect_live progress callback; detect(gray) -> {id: [u, v]}; intrinsics (K, D) of cam0 for the tilt.
         Returns False to drop an exposure that adds no coverage."""
         counts = {'cam0': {}, 'cam1': {}}
         buckets = {}
         started = time.monotonic()
+        guide = BoardGuide(obj_points) if estimate_intrinsics and intrinsics is None else None
 
         def update(gray0, gray1, meta, remaining):
             seen = {e: detect(g) for e, g in (('cam0', gray0), ('cam1', gray1))}
@@ -136,6 +176,7 @@ class Progress:
             h, w = gray0.shape[:2]
             band = tilt_dir = distance_now = yaw = pitch = None
             cell_sets = {}
+            dirs = []
             if both:
                 for eye in ('cam0', 'cam1'):
                     per = {}
@@ -147,16 +188,25 @@ class Progress:
                 px = np.asarray(list(seen['cam0'].values()), float)
                 span = float(np.ptp(px[:, 0]) / w)
                 band = next(name for name, lo, hi in DIST_BANDS if lo <= span < hi)
-                tilt = board_tilt(seen['cam0'], obj_points, *intrinsics) if intrinsics is not None and obj_points is not None else None
+                model = guide.observe(seen['cam0'], (w, h)) if guide else intrinsics
+                tilt = None
+                if model is not None and obj_points is not None:
+                    try:
+                        tilt = board_tilt(seen['cam0'], obj_points, *model, pinhole=bool(guide))
+                    except cv2.error:
+                        pass  # A partial view can be unsuitable for PnP; try the next exposure.
                 if tilt is not None:
                     yaw, pitch, distance_now = tilt
                     dirs = [d for d, ok in (('right', yaw >= TILT_DEG), ('left', yaw <= -TILT_DEG),
                                             ('down', pitch >= TILT_DEG), ('up', pitch <= -TILT_DEG)) if ok]
                     tilt_dir = dirs[0] if dirs else 'flat'
-            key = (cell_sets.get('cam0'), cell_sets.get('cam1'), band, tilt_dir)
+            key = (cell_sets.get('cam0'), cell_sets.get('cam1'), band, tuple(dirs))
             new = both and (buckets.get(key, 0) < KEEP_SIMILAR)
             with self.lock:
                 v = self.value
+                if new and v.get('kept', 0) >= MAX_KEPT // 2:
+                    new = (any(counts[eye].get(c, 0) < CELL_FRAMES for eye in counts for c in cell_sets[eye])
+                           or v['distance'][band] < DIST_FRAMES or any(v['tilt'][t] < TILT_FRAMES for t in dirs))
                 v['pairs'] = v.get('pairs', 0) + 1
                 v['both'] = v.get('both', 0) + int(both)
                 v['elapsedS'] = round(time.monotonic() - started, 1)
@@ -167,8 +217,8 @@ class Progress:
                         for c in cs:
                             counts[eye][c] = counts[eye].get(c, 0) + 1
                     v['distance'][band] += 1
-                    if tilt_dir in v['tilt']:
-                        v['tilt'][tilt_dir] += 1
+                    for direction in dirs:
+                        v['tilt'][direction] += 1
                 done_cells = {e: sorted(c for c, n in counts[e].items() if n >= CELL_FRAMES) for e in counts}
                 v['cells'] = {e: [list(c) for c in cs] for e, cs in done_cells.items()}
                 v['cellFrames'] = {e: {f'{c[0]},{c[1]}': n for c, n in counts[e].items()} for e in counts}
@@ -213,6 +263,10 @@ class Progress:
                     hint = '都覆盖到了，正在结束采集'
                 v['hint'] = hint
                 v['view'] = view_text(distance_now, yaw, pitch)
+                if both and distance_now is None:
+                    v['view'] = dict(distance='两眼已检出标定板', angle='角度待估计，请从不同位置和倾角观察标定板')
+                elif guide and distance_now is not None:
+                    v['view']['angle'] += '（板上角点估计）'
                 v['latest'] = dict(deviceNs=meta.get('deviceNs'), size=[int(w), int(h)], both=both, band=band, tilt=tilt_dir,
                                    distanceM=None if distance_now is None else round(distance_now, 2),
                                    cam0=[[round(a, 1), round(b, 1)] for a, b in seen['cam0'].values()],

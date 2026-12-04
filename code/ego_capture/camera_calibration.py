@@ -131,7 +131,9 @@ def stream_reports(calibration):
                              key=lambda kv: _topic_sort_key(kv[0])):
         if not isinstance(cal, dict):
             continue
-        if INTRINSICS_TOPIC_HINT in str(topic) or cal.get('K'):
+        if cal.get('source') == 'uvc_rgb':
+            rows[str(topic)] = dict(stream_report(cal), evidence='uvc_frame_dimensions', status='intrinsics_unavailable')
+        elif INTRINSICS_TOPIC_HINT in str(topic) or cal.get('K'):
             rows[str(topic)] = stream_report(cal)
     return rows
 

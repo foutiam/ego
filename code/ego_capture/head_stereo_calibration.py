@@ -25,6 +25,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from ego_hand.head_stereo_profiles import profile_serial
 
 METHOD = 'charuco_fisheye_stereo_v1'
 MIN_CORNERS = 8          # per eye and common, per exposure
@@ -479,6 +480,12 @@ def _device_cams(device, sizes):
     return out
 
 
+def capture_intrinsics(calibration):
+    if (calibration.get('camera_identity') or {}).get('role') == 'uvc_stereo':
+        return None
+    return device_intrinsics(calibration)
+
+
 def device_intrinsics(calibration):
     """{cam0/cam1: {K, D, width, height}} from a recording / live calibration record ('reported' by frame_id)."""
     reported = calibration.get('reported') or calibration
@@ -586,7 +593,8 @@ def calibrate(observations, *, square_mm, image_size, serial, source, source_det
                               convention='p_cam1 = rotation @ p_cam0 + translationM'),
         quality=report,
         note='intrinsics ' + ('kept as device-reported' if keep_device_intrinsics else
-                              'refined on the board (cv2.fisheye.calibrate, device values as the start)')
+                              'estimated from board observations' if device is None else
+                              'refined on the board from device-reported values')
              + f'; extrinsics {method} with fixed intrinsics, initialised by the median of per-exposure board PnP.')
     return hs.validate(body)
 
@@ -599,7 +607,7 @@ def write_capture(folder, observations, *, size, square_mm, serial, device, keep
     folder.mkdir(parents=True, exist_ok=True)
     doc = dict(schema='ego-01-head-stereo-capture-corners-v1', serial=serial, squareMm=float(square_mm),
                imageSize={e: list(map(int, size[e])) for e in EYES}, board=board_spec(square_mm),
-               initialIntrinsics=dict(source='device_reported', keptFixed=bool(keep_device_intrinsics),
+               initialIntrinsics=dict(source='device_reported' if device is not None else 'unavailable', keptFixed=bool(keep_device_intrinsics),
                                       values=device),
                sourceDetail=source_detail, frames=observations)
     (folder / 'corners.json').write_text(json.dumps(doc, ensure_ascii=False, allow_nan=False), encoding='utf-8')
@@ -649,7 +657,7 @@ def from_session(session, *, window=None, square_mm=None, max_frames=MAX_FRAMES,
     from .stereo_quality import declared_square_mm, sample_pairs
     session = Path(session)
     calibration = json.loads((session / 'calibration.json').read_text(encoding='utf-8-sig'))
-    serial = (calibration.get('camera_identity') or {}).get('serial')
+    serial = profile_serial(calibration.get('camera_identity'))
     if not serial:
         raise ValueError('录制的 calibration.json 没有头戴序列号')
     square_mm = square_mm or declared_square_mm(session)
@@ -665,7 +673,7 @@ def from_session(session, *, window=None, square_mm=None, max_frames=MAX_FRAMES,
     return calibrate_images(((left, right, dict(deviceNs=str(pair['device_ns']), time_s=round(float(pair['t_s']), 4)))
                              for pair, left, right in frames),
                             square_mm=float(square_mm), serial=serial, source='derived_from_recordings',
-                            source_detail=detail, device=device_intrinsics(calibration),
+                            source_detail=detail, device=capture_intrinsics(calibration),
                             keep_device_intrinsics=keep_device_intrinsics)
 
 
@@ -714,7 +722,7 @@ def from_live(devices, *, seconds=8., square_mm, keep_device_intrinsics=False, c
     corners and result of this capture are kept in <capture_root>/<UTC time>-<serial>/ (write_capture; path in
     from_live.last_capture_dir)."""
     pairs, calibration = collect(devices, seconds)
-    serial = (calibration.get('camera_identity') or {}).get('serial')
+    serial = profile_serial(calibration.get('camera_identity'))
     if not serial:
         raise ValueError('头戴没有报告序列号')
     if not pairs:
@@ -726,7 +734,7 @@ def from_live(devices, *, seconds=8., square_mm, keep_device_intrinsics=False, c
     from_live.last_capture_dir = folder
     return calibrate_images(pairs, square_mm=float(square_mm), serial=serial, source='station_calibration',
                             source_detail=f'live board capture {float(seconds):.0f} s, {len(pairs)} stereo exposures',
-                            device=device_intrinsics(calibration), keep_device_intrinsics=keep_device_intrinsics,
+                            device=capture_intrinsics(calibration), keep_device_intrinsics=keep_device_intrinsics,
                             capture_dir=folder)
 
 

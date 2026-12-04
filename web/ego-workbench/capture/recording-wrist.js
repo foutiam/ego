@@ -8,6 +8,12 @@
   const status = $('liveWristStatus'), previewStatus = $('liveWristPreviewStatus');
   const canvas = $('liveWristOverlay'), ctx = canvas.getContext('2d');
   const mountStart = $('liveWristMountStart'), mountHint = $('liveWristMountHint');
+  const manualStart = $('liveWristManualStart'), manualStatus = $('liveWristManualStatus');
+  const manualCanvas = $('liveWristManualPreview'), manualFields = $('liveWristManualFields');
+  const offsets = [...manualFields.querySelectorAll('input')], flip = $('liveWristManualFlip');
+  const hand = $('liveWristHand'), standardSave = $('liveWristStandardSave');
+  const advanced = $('liveWristAdvanced'), standardDrafts = new Map();
+  let manualRun = null;
   const tagRows = $('liveWristTagRows'), pairRows = $('liveWristPairRows');
   const add = $('liveWristAdd'), addForm = $('liveWristAddForm');
   const addId = $('liveWristAddId'), addSize = $('liveWristAddSize');
@@ -33,8 +39,7 @@
   const changes = () => [...(dirty()?.values() || [])];
   const savedRow = id => base?.markers.find(row => row.idx === id);
   const selected = () => marker.value === '' ? null : dirty()?.get(Number(marker.value)) || savedRow(Number(marker.value));
-  const visible = () => panel.open && $('recordingTools').open && !$('live').hidden &&
-    !$('directory').hidden && !document.hidden;
+  const visible = () => panel.open && !$('calibWrist').hidden && !$('calib').hidden && !document.hidden;
   const numbers = value => [...value.offsetMm, ...value.rotationDeg, value.sizeMm];
   const rounded = value => Number(value.toFixed(3));
   const setStatus = (element, text) => { if (element.textContent !== text) element.textContent = text; };
@@ -46,9 +51,9 @@
   }
 
   function render() {
-    const locked = recording || busy || !base || Boolean(alignmentRun);
+    const locked = recording || busy || !base || Boolean(alignmentRun || manualRun);
     const row = selected();
-    profile.disabled = recording || busy || Boolean(alignmentRun || positionRun || mountEdit);
+    profile.disabled = recording || busy || Boolean(alignmentRun || positionRun || mountEdit || manualRun);
     marker.disabled = locked || !row;
     fields.disabled = locked || !row;
     const valid = (!row || inputs.every(input => input.validity.valid)) && !mountEdit;
@@ -57,7 +62,7 @@
     add.disabled = locked || Boolean(positionRun || mountEdit);
     for (const control of addForm.elements) control.disabled = add.disabled;
     let blocker = '';
-    if (!alignmentRun && !positionRun) {
+    if (!alignmentRun && !positionRun && !manualRun) {
       if (recording) blocker = '停止录制后可开始校正。';
       else if (busy) blocker = '正在读取标定档案…';
       else if (profileLoadFailed) blocker = '标定档案未能载入。';
@@ -68,8 +73,14 @@
       else if (mountEdit) blocker = '正在同步整组安装参数…';
       else if (!valid) blocker = '请检查当前标签的安装参数。';
     }
-    alignFrame.disabled = Boolean(positionRun || blocker || alignmentRun?.ending);
-    mountStart.disabled = Boolean(alignmentRun || recording || busy || !row || !base || profileLoadFailed || !graphOptions ||
+    alignFrame.disabled = Boolean(manualRun || positionRun || blocker || alignmentRun?.ending);
+    hand.disabled = recording || busy || Boolean(positionRun || alignmentRun || mountEdit);
+    manualStart.disabled = hand.disabled;
+    manualFields.disabled = hand.disabled || !manualRun || !standardDrafts.has(hand.value);
+    standardSave.disabled = hand.disabled || !standardDrafts.has(hand.value) ||
+      offsets.some(input => !Number.isFinite(input.valueAsNumber) || Math.abs(input.valueAsNumber) > 500);
+    setStatus(manualStart, manualRun ? '结束预览' : '开始手动标定');
+    mountStart.disabled = Boolean(manualRun || alignmentRun || recording || busy || !row || !base || profileLoadFailed || !graphOptions ||
       !positionRun && !valid);
     mountHint.hidden = !positionRun;
     setStatus(mountStart, positionRun ? '结束校正安装位置' : '开始校正安装位置');
@@ -245,7 +256,7 @@
     control.type = 'button';
     control.className = 'small quiet';
     control.textContent = 'ID ' + hit.idx + (hit.declared ? '' : ' · 登记');
-    control.disabled = recording || busy || !base || Boolean(alignmentRun);
+    control.disabled = recording || busy || !base || Boolean(alignmentRun || manualRun);
     control.onclick = () => {
       if (hit.declared) {
         if (String(hit.idx) !== marker.value) pickMarker(String(hit.idx));
@@ -307,13 +318,13 @@
     $('liveWristPairEmpty').hidden = Boolean(comparisons.length);
   }
 
-  function drawLine(a, b) {
+  function drawLine(a, b, ctx) {
     if (!a || !b) return;
     ctx.moveTo(...a);
     ctx.lineTo(...b);
   }
 
-  function drawPose(pose, color, ghost) {
+  function drawPose(pose, color, ghost, ctx = canvas.getContext('2d')) {
     if (!pose?.axes[0]) return;
     ctx.globalAlpha = ghost ? .72 : 1;
     ctx.strokeStyle = color;
@@ -323,7 +334,7 @@
     if (pose.points) {
       ctx.beginPath();
       for (const chain of chains) {
-        for (let i = 1; i < chain.length; i++) drawLine(pose.points[chain[i-1]], pose.points[chain[i]]);
+        for (let i = 1; i < chain.length; i++) drawLine(pose.points[chain[i-1]], pose.points[chain[i]], ctx);
       }
       ctx.stroke();
     }
@@ -333,7 +344,7 @@
       const axisColor = ghost ? color : ['#ff9889', '#82e1a9', '#96c6ff'][i-1];
       ctx.strokeStyle = ctx.fillStyle = axisColor;
       ctx.beginPath();
-      drawLine(pose.axes[0], tip);
+      drawLine(pose.axes[0], tip, ctx);
       ctx.stroke();
       ctx.font = '13px system-ui';
       ctx.fillText('XYZ'[i-1], tip[0] + 4, tip[1] - 3);
@@ -675,6 +686,7 @@
   }
 
   function stopLivePreview() {
+    if (manualRun) stopManual('已结束手动预览');
     stopAlignment();
     stopPosition('已结束安装位置校正');
     clearTimeout(previewTimer);
@@ -683,10 +695,16 @@
   }
 
   panel.addEventListener('toggle', () => {
-    stopLivePreview();
-    if (panel.open && !recording) work(loadProfiles);
+    if (!panel.open) stopLivePreview();
+    else if (advanced.open && !recording) work(loadProfiles);
   });
-  $('recordingTools').addEventListener('toggle', () => window.recordingWrist.refresh());
+  advanced.addEventListener('toggle', () => {
+    if (advanced.open && !recording) work(loadProfiles);
+    else {
+      stopPosition('已结束安装位置校正');
+      stopAlignment();
+    }
+  });
   document.addEventListener('visibilitychange', () => {
     if (!visible()) stopLivePreview();
     schedulePreview();
@@ -768,6 +786,125 @@
     render();
     schedulePreview(0);
   };
+  function stopManual(message) {
+    clearTimeout(manualRun?.timer);
+    manualRun = null;
+    manualCanvas.hidden = true;
+    setStatus(manualStatus, message);
+    render();
+  }
+
+  function fillManual() {
+    const draft = standardDrafts.get(hand.value);
+    offsets.forEach((input, i) => { input.value = draft?.offsetMm[i] ?? ''; });
+    flip.value = draft?.flip || 'none';
+    render();
+  }
+
+  function manualChanged() {
+    const draft = standardDrafts.get(hand.value);
+    if (!draft || !manualRun) return;
+    draft.offsetMm = offsets.map(input => input.value);
+    draft.flip = flip.value;
+    manualRun.revision++;
+    manualRun.after = null;
+    manualCanvas.hidden = true;
+    render();
+  }
+  offsets.forEach(input => input.addEventListener('input', manualChanged));
+  flip.onchange = manualChanged;
+
+  async function manualPreview(run) {
+    if (run !== manualRun) return;
+    if (!visible() || recording) return stopManual('已结束手动预览');
+    const revision = run.revision;
+    try {
+      if (offsets.some(input => !input.validity.valid)) {
+        setStatus(manualStatus, '请填写有效的 X、Y、Z 平移（毫米）');
+        return;
+      }
+      const fullScan = performance.now() - run.lastScan > 500;
+      if (fullScan) run.lastScan = performance.now();
+      const data = await request('manual_block_frame', {hand_side:run.side, after:run.after,
+        offsetMm:offsets.map(input => input.valueAsNumber), flip:flip.value,
+        baseRotationDeg:run.base.baseRotationDeg, full_scan:fullScan});
+      if (run !== manualRun || run.revision !== revision) return;
+      run.after = data.cursor || null;
+      if (data.image) {
+        const image = new Image();
+        image.src = 'data:image/jpeg;base64,' + data.image;
+        await image.decode();
+        if (run !== manualRun || run.revision !== revision || !visible()) return;
+        const [width, height] = data.size;
+        if (manualCanvas.width !== width || manualCanvas.height !== height) {
+          manualCanvas.width = width;
+          manualCanvas.height = height;
+        }
+        const context = manualCanvas.getContext('2d');
+        context.drawImage(image, 0, 0);
+        drawPose(data.edited, '#78e2cb', false, context);
+        manualCanvas.hidden = false;
+        setStatus(manualStatus, data.edited?.points ? '青色为手套骨架。调整平移或翻转，使腕部和手指对齐。' :
+          data.edited ? '已定位标定块，正在等待所选手套的同步骨架。' : data.hint || '请让相机看清所选手的标定块。');
+      } else if (data.alignment?.state !== 'waiting_frame') {
+        manualCanvas.hidden = true;
+        setStatus(manualStatus, data.alignment?.reason || '等待新的标定画面');
+      }
+    } catch (error) {
+      if (run === manualRun && revision === run.revision) {
+        manualCanvas.hidden = true;
+        setStatus(manualStatus, error.message);
+      }
+    } finally {
+      if (run === manualRun) run.timer = setTimeout(() => manualPreview(run), 130);
+    }
+  }
+
+  async function beginManual() {
+    if (!visible() || hand.disabled) return;
+    const side = hand.value;
+    const run = {side, after:null, revision:0, lastScan:-Infinity};
+    manualRun = run;
+    render();
+    setStatus(manualStatus, '正在载入这只手的安装位置…');
+    try {
+      const base = await request('manual_block_setup', {hand_side:side});
+      if (manualRun !== run) return;
+      if (!standardDrafts.has(side) || base.sha256 !== standardDrafts.get(side).base.sha256) {
+        standardDrafts.set(side, {base, offsetMm:base.offsetMm, flip:'none'});
+      }
+      run.base = standardDrafts.get(side).base;
+      fillManual();
+      await manualPreview(run);
+    } catch (error) {
+      if (manualRun === run) stopManual(error.message);
+    }
+  }
+  manualStart.onclick = () => manualRun ? stopManual('已结束预览，当前调整可保存。') : beginManual();
+  hand.onchange = () => {
+    const resume = Boolean(manualRun);
+    stopManual('');
+    fillManual();
+    if (resume) beginManual();
+  };
+  standardSave.onclick = async () => {
+    const side = hand.value, draft = standardDrafts.get(side);
+    if (!draft || standardSave.disabled) return;
+    stopManual('正在保存…');
+    busy = true;
+    render();
+    try {
+      const result = await request('manual_block_save', {hand_side:side, sha256:draft.base.sha256,
+        offsetMm:offsets.map(input => input.valueAsNumber), flip:draft.flip});
+      active = result.active;
+      standardDrafts.delete(side);
+      setStatus(manualStatus, (side === 'left' ? '左手' : '右手') + '手动安装参数已保存并启用。');
+      window.recordingWorld?.refresh();
+      if (advanced.open) await loadProfiles();
+      await loadWristArchive();
+    } catch (error) { setStatus(manualStatus, error.message); }
+    finally { busy = false; render(); }
+  };
   retryProfile.onclick = () => {
     preferredProfile = profile.value || null;
     work(loadProfiles);
@@ -797,12 +934,13 @@
   window.recordingWrist = {
     openProfile(id) {
       stopLivePreview();
+      advanced.open = true;
       preferredProfile = id;
       setStatus(status, '');
       if (!recording) work(loadProfiles);
     },
     refresh() {
-      if (visible() && !base && !recording) work(loadProfiles);
+      if (visible() && advanced.open && !base && !recording) work(loadProfiles);
       else if (!visible()) stopLivePreview();
       schedulePreview();
     },

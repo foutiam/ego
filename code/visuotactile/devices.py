@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import uuid
+from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 import av
@@ -28,7 +29,7 @@ from serial.tools import list_ports
 from .protocol import (VisioDecoder, GloveDecoder, decode_frame, decode_emf, decode_pressure, glove_side, protobuf, first,
                        string, camera_calibration, frame_transform, command,
                        PRESSURE_OFFSET, PRESSURE_SIZE, glove_analysis_view)
-from .pose import HandPose, jpeg_preview
+from .pose import jpeg_preview
 from .emf_hemisphere import HemisphereCheck
 from . import ego_imu
 from .skeleton_stream import skeleton_record
@@ -123,6 +124,21 @@ class VideoDecoder:
             self.errors+=1;return []
 
 
+def glove_key(hand):
+    if hand not in ('left', 'right'):
+        raise ValueError('未知的手套侧别')
+    return 'glove' if hand == 'left' else 'glove_right'
+
+
+@dataclass
+class GloveBridge:
+    process: subprocess.Popen | None = None
+    thread: threading.Thread | None = None
+    job: object | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    timestamp: float = 0.
+
+
 class Devices:
     def __init__(self, config):
         self.config=config;self.root=_data_root.resolve(config['output_root']);self.root.mkdir(parents=True,exist_ok=True)
@@ -131,19 +147,10 @@ class Devices:
                     'glove':{'connected':False,'message':'等待连接左手手套'},
                     'glove_right':{'connected':False,'message':'选择右手串口后连接'},
                     'pose':{'detected':False,'message':'等待左手进入画面'},'notice':'','mode':'live'}
-        configured_sides = config.get('vision_pose_sides')
-        if configured_sides is None:
-            legacy_side = str(config.get('hand', '')).capitalize()
-            configured_sides = [legacy_side] if legacy_side in ('Left','Right') else ['Left','Right']
-            if not config.get('vision_pose_enabled', False):
-                configured_sides = []
-        self.vision_sides = tuple(side for side in ('Left','Right') if side in configured_sides)
-        self.state['pose'].update(enabled=bool(self.vision_sides), sides=list(self.vision_sides), model_ready=False,
-                                  message='等待视觉识别' if self.vision_sides else '视觉手部识别已关闭')
+        self.state['pose'].update(enabled=False, sides=[], model_ready=False, message='视觉手部识别已关闭')
         self.latest=[None,None];self.previews=[None,None];self.video_queues=[queue.Queue(90),queue.Queue(90)]
         self.preview_changed=threading.Condition(self.lock)
         self.preview_size=[None,None]
-        self.pose_preview=None
         self.world_camera_history=[collections.deque(maxlen=4),collections.deque(maxlen=4)]
         # HEVC parameter-set (VPS) packets known to lie completely inside the current
         # session's camera.bin: offline decoding (hevc_frames) can only start there.
@@ -166,6 +173,7 @@ class Devices:
         # recorded and then dropped here, so the stereo baseline the device states
         # never reached the calibration page.
         self.transforms={}
+        self.glove_display_frames = {}
         self.serial_generation={'camera':0,'glove':0,'glove_right':0}
         self.operator_serial=set()
         self.contact=False;self.contact_count=0;self.touch_history=collections.deque(maxlen=600)
@@ -173,7 +181,7 @@ class Devices:
         # /api/live/touch can drain samples newer than a client cursor without
         # dropping short presses between polls.
         self.touch_seq=collections.deque(maxlen=600);self.touch_counter=0
-        self.last_glove_ui=0.;self.last_pose_ns=-1
+        self.last_glove_ui=0.
         self.emf_hemisphere=HemisphereCheck()   # live EMF hemisphere lock check (2026-12-01, emf_hemisphere.py)
         # Rolling encode timestamps per camera for honest preview-fps readout.
         self.preview_times_lock=threading.Lock()
@@ -188,8 +196,11 @@ class Devices:
         self.mcal=None;self.mcal_thread=None;self.mcal_stop=threading.Event()
         self.mcal_last=None
         self.skeleton_history=collections.deque(maxlen=512)
-        self.retarget_process=None;self.retarget_thread=None;self.retarget_lock=threading.Lock();self.retarget_timestamp=0.0
-        self.retarget_job = None
+        self.bridges = {hand: GloveBridge() for hand in ('left', 'right')}
+        self.right_baseline_samples = []
+        self.right_baseline_until = 0.
+        self.right_calibration = {}
+
         try:
             p=self.probe_root/'motion-calibration.json'
             if p.exists():self.mcal_last=json.loads(p.read_text(encoding='utf-8'))
@@ -199,16 +210,19 @@ class Devices:
         self.contact_sites=self._parse_contact_sites()
 
     def launch(self):
-        self._start_retarget_bridge()
+        for hand in self.bridges:
+            self._start_retarget_bridge(hand)
         workers = [(self._reader, (kind,)) for kind in ('camera', 'glove', 'glove_right')]
         workers += [(self._video, (eye,)) for eye in (0, 1)]
-        workers += [(self._publish_previews, ()), (self._pose, ())]
+        workers.append((self._publish_previews, ()))
         for target,args in workers:
             t=threading.Thread(target=target,args=args,daemon=True);t.start();self.threads.append(t)
 
-    def _start_retarget_bridge(self):
+    def _start_retarget_bridge(self, hand):
+        channel = self.bridges[hand]
+        key = glove_key(hand)
         project=Path(__file__).resolve().parents[2]
-        native = self.config.get('glove_protocol') == 'matrixhand_v1'
+        native = self.config.get('glove_protocol') == 'matrixhand_v1' or self.config.get('glove_sdk_backend') == 'qnbot_sdk_2_native'
         if native:
             python = Path(self.config.get('matrixhand_runtime_python') or sys.executable)
             bridge = project/'code/ego_capture/matrixhand_retarget_bridge.py'
@@ -216,15 +230,20 @@ class Devices:
             python=project/'src/matrixhand/qnbot-sim-console-windows-x64-portable/resources/runtime/python/python.exe'
             bridge=project/'code/ego_capture/qnbot_retarget_bridge.py'
             python = Path(self.config.get('qnbot_runtime_python') or python)
-        argv = [str(python), '-u', str(bridge), str(self.root)]
+        runtime_root = self.root / 'right-glove' if native and hand == 'right' else self.root
+        argv = [str(python), '-u', str(bridge), str(runtime_root)]
         if native:
-            argv.append(str(self.config.get('glove_usb_serial') or 'external'))
+            identity_key = 'glove_usb_serial' if hand == 'left' else 'glove_right_usb_serial'
+            identity = self.config.get(identity_key) or 'external'
+            argv.append(str(identity) if hand == 'left' else f'{identity}-right')
+        else:
+            argv.append(hand)
         if not python.is_file() or not bridge.is_file():
-            self.state['glove']['retargeting_status']='SDK runtime not found'
+            self.state[key]['retargeting_status']='SDK runtime not found'
             return
         try:
             log=self.root/'logs';log.mkdir(parents=True,exist_ok=True)
-            with (log/'qnbot-retarget-bridge.err.log').open('a', encoding='utf-8') as stderr:
+            with (log/f'qnbot-{hand}-retarget-bridge.err.log').open('a', encoding='utf-8') as stderr:
                 # Tolerate non-UTF-8 bytes from the vendor runtime's stdout.
                 process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                            stderr=stderr, text=True, encoding='utf-8', errors='replace',
@@ -233,23 +252,25 @@ class Devices:
                 from ego_capture.bridge_process import WindowsBridgeJob
 
                 try:
-                    self.retarget_job = WindowsBridgeJob(process)
+                    channel.job = WindowsBridgeJob(process)
                 except OSError:
                     process.kill()
                     process.wait(timeout=3)
                     process.stdin.close()
                     process.stdout.close()
                     raise
-            self.retarget_process = process
-            self.state['glove']['retargeting_status'] = 'starting'
-            self.retarget_thread = threading.Thread(target=self._read_retarget_output,
-                                                    name='qnbot-retarget-output', daemon=True)
-            self.retarget_thread.start()
+            channel.process = process
+            self.state[key]['retargeting_status'] = 'starting'
+            channel.thread = threading.Thread(target=self._read_retarget_output,
+                                                    args=(hand,), name=f'qnbot-{hand}-retarget-output', daemon=True)
+            channel.thread.start()
         except OSError as exc:
-            self.state['glove']['retargeting_status']=f'SDK unavailable: {exc}'
+            self.state[key]['retargeting_status']=f'SDK unavailable: {exc}'
 
-    def _read_retarget_output(self):
-        process=self.retarget_process
+    def _read_retarget_output(self, hand):
+        channel = self.bridges[hand]
+        key = glove_key(hand)
+        process=channel.process
         if process is None or process.stdout is None:return
         for line in process.stdout:
             try:message=json.loads(line)
@@ -261,32 +282,32 @@ class Devices:
                     # executing the module it imported, so after a code change this stamp
                     # is what shows whether the station really picked the change up
                     # (2026-09-21: a finished fix looked as if it had never been applied).
-                    self.state['glove'].update(retargeting_status='ready',skeleton_api=bool(message.get('skeleton_api')),
+                    self.state[key].update(retargeting_status='ready',skeleton_api=bool(message.get('skeleton_api')),
                                                skeleton_error=message.get('skeleton_error'),
                                                bridge_build=message.get('build'),
                                                sdk_version=message.get('sdk_version'),
                                                retarget_backend=message.get('backend'))
                 elif message.get('kind')=='joint_command':
-                    self.state['glove']['joint_command']=message.get('value')
+                    self.state[key]['joint_command']=message.get('value')
                 elif message.get('kind')=='skeleton_pose':
-                    self.state['glove']['skeleton_pose']=message.get('value')
-                    self._record_skeleton(message.get('value'))
+                    self.state[key]['skeleton_pose']=message.get('value')
+                    self._record_skeleton(message.get('value'), hand)
                 elif message.get('kind')=='calibration_state':
-                    self.state['glove']['calibration_state']=message
+                    self.state[key]['calibration_state']=message
                     if message.get('phase') not in ('complete', 'reused'):
-                        self.state['glove'].pop('skeleton_pose', None)
-                        self.state['glove'].pop('joint_command', None)
+                        self.state[key].pop('skeleton_pose', None)
+                        self.state[key].pop('joint_command', None)
                 elif message.get('kind')=='input_status':
-                    self.state['glove']['sdk_input']=message
+                    self.state[key]['sdk_input']=message
                 elif message.get('kind')=='command_error':
-                    self.state['glove']['bridge_command_error']=message.get('message')
+                    self.state[key]['bridge_command_error']=message.get('message')
                 elif message.get('kind')=='error':
-                    self.state['glove']['retargeting_status']='error: '+str(message.get('message',''))
+                    self.state[key]['retargeting_status']='error: '+str(message.get('message',''))
         with self.lock:
-            if not str(self.state['glove'].get('retargeting_status','')).startswith('error'):
-                self.state['glove']['retargeting_status']=f'bridge exited ({process.poll()})'
+            if not str(self.state[key].get('retargeting_status','')).startswith('error'):
+                self.state[key]['retargeting_status']=f'bridge exited ({process.poll()})'
 
-    def _record_skeleton(self, message):
+    def _record_skeleton(self, message, hand='left'):
         """Append one bridge skeleton sample to the running session, if there is one.
 
         Raw capture only: this stores what the bridge already emits so the offline tracking
@@ -298,77 +319,88 @@ class Devices:
         reader thread, which also carries joint_command and calibration_state: one bad sample must
         not take the whole retarget channel down.
         """
-        if not isinstance(message, dict):
+        if not isinstance(message, dict) or message.get('hand_side') != hand:
             return
+        key = glove_key(hand)
         try:
             record = skeleton_record(
                 message, host_ns=time.time_ns(), host_mono_ns=time.monotonic_ns(),
                 session_id=self.session.id if self.session else None,
-                bridge_build=self.state['glove'].get('bridge_build'))
+                bridge_build=self.state[key].get('bridge_build'))
         except ValueError as exc:
             with self.lock:
-                glove = self.state['glove']
+                glove = self.state[key]
                 glove['skeleton_record_error'] = str(exc)
                 glove['skeleton_record_rejected'] = int(glove.get('skeleton_record_rejected', 0)) + 1
             return
         with self.lock:
-            glove = self.state['glove']
+            glove = self.state[key]
             self.skeleton_history.append(record)
             glove['skeleton_recorded'] = int(glove.get('skeleton_recorded', 0)) + 1
             glove['skeleton_record_error'] = None
-            if self.session and 'glove' in self.session.glove_streams:
+            if hand == 'left' and self.session and 'glove' in self.session.glove_streams:
                 self.session.skeleton(record)
 
-    def _push_retarget(self, emf, timestamp):
-        process=self.retarget_process
+    def _push_retarget(self, emf, timestamp, hand="left"):
+        channel = self.bridges[hand]
+        process=channel.process
         if process is None or process.stdin is None or process.poll() is not None:return
         fingers=emf.get('fingers',[])
-        if len(fingers)!=5 or not all(f.get('valid') for f in fingers):return
         names=('thumb','index','middle','ring','pinky')
+        missing = [name for i, name in enumerate(names) if i >= len(fingers) or not fingers[i].get('valid')]
+        glove = self.state[glove_key(hand)]
+        if glove.get('emf_missing_fingers') != missing:
+            with self.lock:
+                glove['emf_missing_fingers'] = missing
+        if len(fingers)!=5 or missing:return
         payload={}
         for name,finger in zip(names,fingers):
             p=finger['position_mm'];q=finger['quaternion']
             payload[name]={'position':[p['x']/1000,p['y']/1000,p['z']/1000],
                            'quaternion_wxyz':[q['w'],q['x'],q['y'],q['z']]}
         try:
-            with self.retarget_lock:
-                timestamp=max(float(timestamp),self.retarget_timestamp+1e-6)
-                self.retarget_timestamp=timestamp
+            with channel.lock:
+                timestamp=max(float(timestamp),channel.timestamp+1e-6)
+                channel.timestamp=timestamp
                 process.stdin.write(json.dumps({'kind':'frame','timestamp_sec':timestamp,
                                                 'hand_side': 'left' if emf.get('hand_side') == 1 else 'right',
                                                 'fingers':payload},separators=(',',':'))+'\n')
                 process.stdin.flush()
         except (BrokenPipeError,OSError):
-            if not str(self.state['glove'].get('retargeting_status','')).startswith('error'):
-                self.state['glove']['retargeting_status']='stopped'
+            if not str(self.state[glove_key(hand)].get('retargeting_status','')).startswith('error'):
+                self.state[glove_key(hand)]['retargeting_status']='stopped'
 
-    def _bridge_command(self, kind, **fields):
-        p=self.retarget_process
+    def _bridge_command(self, kind, hand, **fields):
+        key = glove_key(hand)
+        channel = self.bridges[hand]
+        if kind != "calibration_cancel" and not self.state[key].get("connected"):
+            raise ValueError("请先连接对应手套")
+        p=channel.process
         if p is None or p.stdin is None or p.poll() is not None: raise ValueError('external bridge 未运行')
-        with self.retarget_lock:
+        with channel.lock:
             p.stdin.write(json.dumps({'kind':kind, **fields})+'\n');p.stdin.flush()
 
-    def start_qnbot_calibration(self):
-        self._bridge_command('calibration_start');return {'ok':True}
+    def start_qnbot_calibration(self, hand='left'):
+        self._bridge_command('calibration_start', hand);return {'ok':True}
 
-    def capture_qnbot_calibration(self, request_id=None):
-        if self.config.get('glove_protocol') == 'matrixhand_v1':
-            current = self.state['glove'].get('calibration_state', {})
+    def capture_qnbot_calibration(self, request_id=None, hand='left'):
+        if self.state[glove_key(hand)].get('retarget_backend') == 'qnbot_sdk_2_native':
+            current = self.state[glove_key(hand)].get('calibration_state', {})
             if not request_id or request_id != current.get('request_id'):
                 raise ValueError('姿势提示已更新，请按当前页面重新确认')
-        self._bridge_command('calibration_capture', request_id=request_id);return {'ok':True}
+        self._bridge_command('calibration_capture', hand, request_id=request_id);return {'ok':True}
 
-    def cancel_qnbot_calibration(self):
-        self._bridge_command('calibration_cancel');return {'ok':True}
+    def cancel_qnbot_calibration(self, hand='left'):
+        self._bridge_command('calibration_cancel', hand);return {'ok':True}
 
-    def reuse_qnbot_calibration(self):
+    def reuse_qnbot_calibration(self, hand='left'):
         """Enable the official output from the record already on disk.
 
         No measurement happens: the bridge checks the stored record with the SDK's
         own matching rules and only then starts the workflow, so a station whose
         calibration already exists can render the hand pose without re-calibrating.
         """
-        self._bridge_command('calibration_reuse');return {'ok':True}
+        self._bridge_command('calibration_reuse', hand);return {'ok':True}
 
     def available_ports(self):
         return [{'port':p.device,'description':p.description,'vid':p.vid,'pid':p.pid} for p in list_ports.comports()]
@@ -414,20 +446,18 @@ class Devices:
                 self.ego_imu_counts=dict(quaternion=0,raw=0,invalid=0)
                 self.previews[:] = [None,None]
                 self.preview_size[:] = [None,None]
-                self.pose_preview = None
-                self.last_pose_ns = -1
                 self.preview_changed.notify_all()
                 self.identity, self.channels, self.calibration, self.transforms = {}, {}, {}, {}
                 self.clock_command_id = None
-                self.state['pose'] = dict(detected=False, model_ready=False, enabled=bool(self.vision_sides),
-                                          sides=list(self.vision_sides), message='等待新相机画面')
                 with self.preview_times_lock:
                     for stamps in self.preview_times:
                         stamps.clear()
 
     def _reset_serial_glove(self, kind, message):
         self.serial_generation[kind] += 1
-        self.state[kind] = dict(connected=False, message=message, frames=0)
+        sdk = {key: value for key, value in self.state[kind].items()
+               if key in ('retargeting_status', 'retarget_backend', 'calibration_state', 'bridge_build', 'sdk_version')}
+        self.state[kind] = dict(connected=False, message=message, frames=0, **sdk)
         if kind == 'glove':
             self.baseline = self.pressure_baseline = self.pressure_baseline_source = None
             self.baseline_until = 0
@@ -440,6 +470,9 @@ class Devices:
             self.emf_hemisphere = HemisphereCheck()
         else:
             self.emf_hemisphere_right = HemisphereCheck()
+            self.right_baseline_samples.clear()
+            self.right_baseline_until = 0.
+            self.right_calibration = {}
 
     def _find_port(self, kind):
         override=self.config.get(kind+'_port_override')
@@ -481,6 +514,9 @@ class Devices:
                 link.dtr=kind=='camera';link.rts=kind=='camera';link.port=port.device;link.open()
                 with self.lock:
                     if generation!=self.serial_generation[kind]:continue
+                    if kind in ('glove', 'glove_right'):
+                        self.glove_display_frames.pop(kind, None)
+                        self.state[kind]['display_session'] = time.monotonic_ns()
                     self.ports[kind]=link
                     # VID 0483 / PID 5739 only identifies a generic STM32 CDC device:
                     # brand, model, channel table and IMU presence stay unconfirmed.
@@ -546,12 +582,24 @@ class Devices:
             detected = {glove_side(frame) for frame in frames}
             if detected and detected != {side}:
                 raise ValueError('手套上报的左右手与串口选择不符，请核对实时录制中的串口')
+            if frames:
+                with self.lock:
+                    if generation != self.serial_generation[kind]:
+                        return
+                    self.glove_display_frames[kind] = (generation, frames[-1])
             if side == 'left':
                 for frame in frames:
                     self._glove_frame(frame, host, mono, generation=generation)
             elif frames:
+                for frame in frames:
+                    if generation != self.serial_generation[kind]:
+                        return
+                    if self.bridges['right'].process is not None:
+                        self._push_retarget(decode_emf(frame), host / 1e9, 'right')
                 with self.lock:
                     if generation == self.serial_generation[kind]:
+                        if self.right_baseline_until:
+                            self._collect_right_baseline(frames)
                         self.state[kind]['pressure'] = decode_pressure(frames[-1]).tolist()
                         # Right glove: same live EMF hemisphere spot check, about once per second on the newest
                         # frame only (the EMF is decoded only when a check is due).
@@ -742,68 +790,10 @@ class Devices:
                 entry = self.latest[cam]
                 if not entry or time.monotonic() - entry['arrived'] > 3:
                     return None
-                pose = self.pose_preview if overlay and cam == 0 else None
-                image = pose[1] if pose and time.monotonic() - pose[0] < .8 else self.previews[cam]
+                image = self.previews[cam]
                 return image if image is not previous else None
 
             return self.preview_changed.wait_for(ready, timeout=.20)
-
-    def set_vision_sides(self, sides):
-        with self.preview_changed:
-            self.vision_sides = tuple(sides)
-            self.pose_preview = None
-            self.last_pose_ns = -1
-            self.state['pose'] = dict(detected=False, model_ready=False, enabled=bool(sides), sides=list(sides),
-                                      message='等待视觉识别' if sides else '视觉手部识别已关闭')
-            self.preview_changed.notify_all()
-
-    def _pose(self):
-        detector = None
-        configured = None
-        try:
-            while not self.stop.wait(1 / self.config['pose_fps']):
-                with self.lock:
-                    sides = self.vision_sides
-                    entry = self.latest[0]
-                if sides != configured:
-                    if detector:
-                        detector.close()
-                        detector = None
-                    configured = sides
-                    if sides:
-                        try:
-                            detector = HandPose(enabled_sides=sides,
-                                min_detection=self.config.get('pose_min_detection_confidence', .5),
-                                fallback_min_detection=self.config.get('pose_fallback_min_detection_confidence', .25),
-                                roi_retry=self.config.get('pose_roi_retry', True))
-                        except Exception as exc:
-                            with self.lock:
-                                if self.vision_sides == sides:
-                                    self.state['pose']['message'] = f'手姿模型未启动：{exc}'
-                if detector is None or not entry or entry['device_ns'] == self.last_pose_ns or time.monotonic() - entry['arrived'] > 2:
-                    continue
-                pose = detector.infer(entry['rgb'],entry['device_ns'],entry['host_ns'],entry['host_mono_ns'])
-                hands = pose.get('hands', [])
-                names = '、'.join('左手' if h['hand'] == 'Left' else '右手' for h in hands)
-                pose.update(model_ready=True, enabled=True, sides=list(sides),
-                            message='已识别' + names if names else '等待所选手部进入画面')
-                preview = jpeg_preview(entry['rgb'], pose) if pose['detected'] else None
-                with self.preview_changed:
-                    if entry['generation'] != self.serial_generation['camera'] or sides != self.vision_sides:
-                        continue
-                    self.last_pose_ns = entry['device_ns']
-                    self.pose_preview = (entry['arrived'], preview) if preview else None
-                    self.state['pose'] = pose
-                    if preview:
-                        self.preview_changed.notify_all()
-                    if self.session and 'glove' in self.session.glove_streams:
-                        self.session.pose(pose)
-        except Exception as exc:
-            with self.lock:
-                self.state['pose'].update(detected=False, model_ready=False, message=f'手姿识别停止：{exc}')
-        finally:
-            if detector:
-                detector.close()
 
     def _parse_contact_sites(self):
         """Parse contact_sites config into value-index views over the flat
@@ -938,6 +928,7 @@ class Devices:
                 dict({'source':self.pressure_baseline_source,
                       'grid':[[int(v) for v in row] for row in self.pressure_baseline]},
                      **(pressure_baseline_summary(self.pressure_baseline) or {})),
+                'right_glove_calibration': self.right_calibration.copy(),
                 'glove_identity':{'vid':s.get('vid'),'pid':s.get('pid'),'port':s.get('port'),
                                   'description':s.get('description')},
                 'glove_model_confirmed':False,
@@ -948,9 +939,36 @@ class Devices:
                 'touch_channel_labels_source':self.probe_map.get('source','unconfirmed'),
                 'touch_probe_statuses':dict(self.probe_map.get('statuses',{}))}
 
-    def calibrate_touch(self):
+    def _collect_right_baseline(self, frames):
+        glove = self.state['glove_right']
+        self.right_baseline_samples.extend(bytes(glove_analysis_view(frame)) for frame in frames)
+        if time.monotonic() < self.right_baseline_until:
+            return
+        samples = self.right_baseline_samples
+        self.right_baseline_samples = []
+        self.right_baseline_until = 0.
+        glove['calibrating'] = False
+        if len(samples) < BASELINE_MIN_SAMPLES:
+            glove['baseline_message'] = '数据不足，请重新采集'
+            return
+        median = np.median(np.stack([np.frombuffer(frame, np.uint8) for frame in samples]), axis=0)
+        grid = pressure_baseline_from_full_frame(median)
+        self.right_calibration = dict(
+            port=glove.get('port'), touch_offsets=list(self.config['contact_byte_offsets']),
+            touch_baseline=median[self.config['contact_byte_offsets']].tolist(),
+            touch_pressure_baseline=dict(source='rest_window_median', grid=grid.tolist(),
+                                         **pressure_baseline_summary(grid)))
+        glove.update(baseline_ready=True, pressure_baseline_ready=True, baseline_message='已采集压感基线')
+
+    def calibrate_touch(self, hand='left'):
         with self.lock:
-            if not self.state['glove']['connected']:raise ValueError('请先连接左手手套')
+            if not self.state[glove_key(hand)]['connected']:
+                raise ValueError('请先连接对应手套')
+            if hand == 'right':
+                self.right_baseline_samples = []
+                self.right_baseline_until = time.monotonic() + 3
+                self.state['glove_right'].update(calibrating=True, baseline_message='请静置右手 3 秒')
+                return
             self.baseline_samples=[];self.pressure_baseline_samples=[];self.baseline_until=time.monotonic()+3;self.contact=False
             self.state['notice']='开始记录基线：请保持手套不接触物体，静置3秒'
 
@@ -1053,19 +1071,24 @@ class Devices:
                     continue
                 if now - sample.get('host_mono_ns', 0) > 250_000_000:
                     break
-                joints[side] = dict(points=sample['positions_local'], sample=str(sample['host_mono_ns']))
+                joints[side] = dict(points=sample['positions_local'], names=sample['names'], sample=str(sample['host_mono_ns']))
                 if len(joints) == 2:
                     break
-            if detail:
-                seqs, samples = list(self.touch_seq), list(self.touch_history)
-        if not detail:
-            def compact(glove):
-                fresh = glove.get('connected') and now - glove.get('last_data_mono_ns', 0) <= 3_000_000_000
-                return dict(pressure=glove.get('pressure') if fresh else None,
-                            skeleton_ready=bool(fresh and glove.get('skeleton_pose')), stale=not fresh,
-                            emf_hemisphere=glove.get('emf_hemisphere') if fresh else None,
-                            message=glove.get('message'))
-            return {'glove': compact(g), 'glove_right': compact(right), 'joints': joints}
+            if not detail:
+                def compact(glove, role):
+                    fresh = glove.get('connected') and now - glove.get('last_data_mono_ns', 0) <= 3_000_000_000
+                    generation, wire = self.glove_display_frames.get(role, (None, None))
+                    wire_valid = fresh and generation == self.serial_generation[role] and wire and len(wire) == 593
+                    return dict(pressure=glove.get('pressure') if fresh else None,
+                                device_frame=list(wire) if wire_valid else None,
+                                port=glove.get('port'), session=str(glove.get('display_session', self.serial_generation[role])),
+                                rate_hz=glove.get('rate_hz'),
+                                calibrated=(glove.get('calibration_state') or {}).get('phase') in ('reused', 'complete'),
+                                skeleton_ready=bool(fresh and glove.get('skeleton_pose')), stale=not fresh,
+                                emf_hemisphere=glove.get('emf_hemisphere') if fresh else None,
+                                message=glove.get('message'))
+                return {'glove': compact(g, 'glove'), 'glove_right': compact(right, 'glove_right'), 'joints': joints}
+            seqs, samples = list(self.touch_seq), list(self.touch_history)
         out = [[seq, mono, score] for seq, (mono, score) in zip(seqs, samples) if seq > cursor]
         newest = out[-1][0] if out else cursor
         right['stale'] = not right['connected'] or time.monotonic_ns()-right.get('last_data_mono_ns',0)>3_000_000_000
@@ -1128,16 +1151,17 @@ class Devices:
                         reason=f'{kind}数据停止超过5秒';break
             if reason:self.stop_recording(reason)
 
-    def _stop_retarget_bridge(self):
-        process = self.retarget_process
+    def _stop_retarget_bridge(self, hand):
+        channel = self.bridges[hand]
+        process = channel.process
         if process is None:
             return
-        self.retarget_process = None
+        channel.process = None
 
         def send_stop():
             # The SDK can stop reading while a writer holds the pipe lock.
             try:
-                with self.retarget_lock:
+                with channel.lock:
                     process.stdin.write('{"kind":"stop"}\n')
                     process.stdin.flush()
             except (OSError, ValueError):
@@ -1151,11 +1175,11 @@ class Devices:
             process.kill()
             process.wait(timeout=3)
         finally:
-            if self.retarget_job is not None:
-                self.retarget_job.close()
-                self.retarget_job = None
-        if self.retarget_thread is not None:
-            self.retarget_thread.join(timeout=2)
+            if channel.job is not None:
+                channel.job.close()
+                channel.job = None
+        if channel.thread is not None:
+            channel.thread.join(timeout=2)
 
     def close(self):
         self.stop.set()
@@ -1163,7 +1187,8 @@ class Devices:
         try:
             self.stop_recording('查看器关闭')
         finally:
-            self._stop_retarget_bridge()
+            for hand in self.bridges:
+                self._stop_retarget_bridge(hand)
         for t in self.threads:
             t.join(timeout=2)
 

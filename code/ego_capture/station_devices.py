@@ -56,6 +56,14 @@ class StationDevices(Devices):
         except (OSError, ValueError, TypeError, KeyError):
             self.sequence = 0
 
+    def _reader(self, kind):
+        source = self.config.get('primary_stereo_uvc')
+        if kind == 'camera' and source:
+            from .uvc_stereo import capture
+            capture(self, source)
+        else:
+            super()._reader(kind)
+
     def launch(self):
         super().launch()
         assignments = dict(self.config.get('exo_sources') or {})
@@ -195,9 +203,9 @@ class StationDevices(Devices):
             from .marker_layout import layout_path, load_layout
             from . import wrist_profiles
             if 'wristMarkerLayouts' not in metadata:
-                current = wrist_profiles.current(self.root)
-                if current:
-                    metadata['wristMarkerLayouts'] = wrist_profiles.layouts(current)
+                layouts = wrist_profiles.station_layouts(self.root)
+                if layouts:
+                    metadata['wristMarkerLayouts'] = layouts
                 elif layout_path(self.root).is_file():
                     layout = load_layout(self.root)
                     metadata['wristMarkerLayouts'] = {'left': {'frame': layout['frame'], 'markers': layout['markers']}}

@@ -37,7 +37,7 @@
   const settingsStatus = $('recordingWorldSettingsStatus');
   const defaultView = {yaw: -1.05, pitch: .83, distance: 1.25};
   const axes = ['#f18f83', '#8ee1b5', '#84b7fc'];
-  const handColors = {left: '#ffd188', right: '#d1acf5'};
+  const handColors = {left: '#a799ff', right: '#f6bd60'};
   const chains = [[0,1,2,3,4],[0,5,6,7,8,9],[0,10,11,12,13,14],[0,15,16,17,18,19],[0,20,21,22,23,24]];
   let config = null, scene = null, changing = null, reading = null, busy = false, recording = false, revision = 0;
   let lastAnchor = '', fittedRig = false, lookAt = [0, 0, 0], camera = {...defaultView}, dragging = null;
@@ -56,7 +56,8 @@
   const dot = (a, b) => a.reduce((v, x, i) => v + x * b[i], 0);
   const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
   const unit = v => scale(v, 1 / Math.hypot(...v));
-  const show = () => !$('live').hidden && !$('directory').hidden && !document.hidden;
+  const show = () => !document.hidden && ((!$('live').hidden && !$('directory').hidden) ||
+    (devicesPanel.open && !$('calib').hidden && !$('calibDevices').hidden));
   const needsLegacy = () => show() && (fixedStereo.open || diagnostics.open || fixedBusy ||
     (config?.mode === 'ego_exo' && scene?.exo?.split));
   const transform = (t, p) => t.slice(0, 3).map(row => dot(row.slice(0, 3), p) + row[3]);
@@ -167,18 +168,47 @@
     settingsStatus.dataset.error = String(error);
   }
 
+  let locationTimeout;
+  let measurementExpiry = 0;
+  function reportWristLocations(state) {
+    clearTimeout(locationTimeout);
+    const age = state?.frame_age_ms;
+    const fresh = Number.isFinite(age) && age < 700;
+    measurementExpiry = fresh ? performance.now() + 700 - age : 0;
+    for (const side of ['left','right']) {
+      const hand = fresh && state.cameraHands?.[side];
+      const origin = hand?.wrist?.origin;
+      const valid = origin?.length === 3 && origin.every(Number.isFinite);
+      const el = $(side+'CameraWrist');
+      const text = valid ? origin.map((n,i) => 'XYZ'[i]+' '+Math.round(n*1000)).join('  ·  ')
+        : hand?.status === 'stereo_fit_rejected' ? '双目拟合未通过'
+        : hand?.status === 'disagree' ? '标定块各面的位置估计不一致'
+        : hand?.observedIdsByEye?.some(ids => ids.length) ? '已看到标定块，等待有效位姿'
+        : state?.cameraViews && fresh ? (hand ? '未定位 · 请露出手背标定块' : '等待该手标定档')
+        : state?.cameraViews ? '等待新的相机测量'
+        : (state?.reason || '等待定位');
+      if (el.textContent !== text) el.textContent = text;
+      el.dataset.located = String(!!valid);
+    }
+    if (fresh) locationTimeout = setTimeout(() => {
+      reportWristLocations(null);
+      queueDraw();
+    }, 700-age);
+  }
+
   function refresh() {
     connectLegacy();
     if (reading) return reading;
     if (!show() || changing) return;
     const current = revision;
     const view = !config ? 'raw' : config.origin === 'table' || !cameraView ? 'world'
-      : cameraOverlay.checked ? 'camera' : 'raw';
+      : 'camera';
     reading = api('/api/recording-world/state?view=' + view).then(value => {
       if (!changing && current === revision) accept(value);
     }).catch(error => {
       if (current !== revision) return;
       scene = null;
+      reportWristLocations(null);
       worldWrists.update(null);
       cameraWrists.update(null);
       $('recordingWorldBadge').textContent = '等待定位';
@@ -199,6 +229,7 @@
     if (!config || JSON.stringify(config) !== JSON.stringify(value.config)) applyConfig(value.config);
     const previous = scene;
     scene = value;
+    reportWristLocations(value);
     const activeAnchor = scene.anchor?.device_ns || scene.anchor?.exo_anchor_id || '';
     const now = performance.now();
     const located = scene.status === 'located' && Boolean(scene.cameraFromWorld);
@@ -719,8 +750,10 @@
   }
 
   $('recordingWorldCalibration').onclick = () => {
-    devicesPanel.open = !devicesPanel.open;
-    if (devicesPanel.open) devicesPanel.scrollIntoView({block: 'nearest'});
+    showCaptureTab('calib');
+    document.querySelector('[data-calib-view="calibDevices"]').click();
+    devicesPanel.open = true;
+    devicesPanel.scrollIntoView({block: 'nearest'});
   };
   async function showEgoCalibrationStatus() {
     if (!devicesPanel.open) return;
@@ -947,6 +980,11 @@
       const points = liveHandPoints(side, hand.wrist) || hand.skeleton?.points;
       if (hand.holding) ctx.globalAlpha = .48;
       if (points) drawHand(points, color);
+      const centre = project(hand.wrist.origin);
+      if (centre) {
+        ctx.beginPath(); ctx.arc(centre[0], centre[1], 5, 0, Math.PI*2);
+        ctx.fillStyle = color; ctx.fill(); stroke('#17131f', 1.5);
+      }
       arrows(hand.wrist.origin, hand.wrist.axes, .045);
       label(hand.wrist.origin, (side === 'left' ? '左腕' : '右腕') + (hand.holding ? ' · 短时保持' : ''), color);
       if (!hand.holding) for (const tag of hand.tags || []) label(tag.origin, 'ID ' + tag.idx, '#d5e3e9');
@@ -966,6 +1004,23 @@
 
     if (cameraView) {
       $('recordingWorldAssist').hidden = true;
+      if (now < measurementExpiry && !video.hidden && video.naturalWidth) {
+        const fit = Math.min(width / video.naturalWidth, height / video.naturalHeight);
+        const w = fit * video.naturalWidth, h = fit * video.naturalHeight;
+        for (const [side, hand] of Object.entries(measured || {})) {
+          const outlines = hand.imageTagsByEye?.[activeCamera] || [];
+          for (const corners of outlines) {
+            const pixels = corners.map(([u,v]) => [(width-w)/2 + u*w, (height-h)/2 + v*h]);
+            ctx.beginPath();
+            ctx.moveTo(...pixels[0]);
+            for (const p of pixels.slice(1)) ctx.lineTo(...p);
+            ctx.closePath();
+            stroke(handColors[side], 2);
+            ctx.fillStyle = handColors[side];
+            ctx.fillText(side === 'left' ? '左手标定块' : '右手标定块', pixels[0][0], pixels[0][1]-4);
+          }
+        }
+      }
       for (const [side, hand] of Object.entries(hands)) drawEgoHand(side, hand);
       return;
     }

@@ -331,8 +331,9 @@ class Application:
         return out
 
     def head_stereo_serial(self):
+        from .head_stereo_calibration import profile_serial
         with self.devices.lock:
-            return str((self.devices.identity or {}).get('serial') or '') or None
+            return profile_serial(self.devices.identity)
 
     def head_stereo_choice(self, value):
         """The head-stereo profile version chosen for the next recording: None (latest) or a stored version of the
@@ -371,7 +372,8 @@ class Application:
         not yet saved result."""
         from ego_capture import exo_station, head_stereo_calibration as hc, head_stereo_profiles as hs
         serial = self.head_stereo_serial()
-        out = dict(serial=serial, latest=None, versions=[], pending=None, error=None)
+        board_only = self.devices.identity.get('role') == 'uvc_stereo'
+        out = dict(serial=serial, latest=None, versions=[], pending=None, error=None, boardOnly=board_only)
         try:
             out['squareMm'] = exo_station.square_mm(self)
         except (OSError, ValueError):
@@ -463,8 +465,9 @@ class Application:
                     intrinsics = (np.asarray(cam0['K'], float).reshape(3, 3), np.asarray(cam0['D'], float))
                 except (ValueError, KeyError, TypeError, AttributeError):
                     intrinsics = None                               # tilt goals then stay open; the user can end it
+                board_only = self.devices.identity.get('role') == 'uvc_stereo'
                 update = progress.callback(lambda gray: hc.detect(gray, square, detector), hc.object_points(square),
-                                           intrinsics)
+                                           intrinsics, estimate_intrinsics=board_only)
 
                 def collect(devices, duration):
                     result = hc.collect_live(devices, duration, progress=update, stop=progress.should_stop,
@@ -1984,7 +1987,7 @@ class Application:
 
         with RecordingFrames(session, self.config['minimum_free_bytes']) as frames:
             qc = self.qc_phase(progress, 'preview', lambda update: process_session(
-                session, self.config, update, publish_quality=False, decoded_frames=frames))
+                session, self.config, update, infer_pose=False, publish_quality=False, decoded_frames=frames))
             qc['intake_versions'] = versions
             spatial = self.finish_qc(progress, lambda update, wait_for_qr, wait_for_exo: self.prepare_spatial(
                 session, update, reprocess=reprocess_spatial, decoded_frames=frames,
@@ -2019,7 +2022,7 @@ class Application:
             def preview(update):
                 if not publish:
                     return read_json(quality)
-                qc = process_session(session, self.config, update, publish_quality=False, decoded_frames=frames)
+                qc = process_session(session, self.config, update, infer_pose=False, publish_quality=False, decoded_frames=frames)
                 qc['intake_versions'] = self.intake_versions(self.intake(session), review_notes(session))
                 return qc
 
@@ -2271,7 +2274,10 @@ class Application:
                     videos, error = (devices.exo.discover() if refresh_video else list(devices.exo.catalog.values())), None
                 except (ValueError, av.FFmpegError) as exc:
                     videos, error = [], str(exc)
-            return dict(serial=serial, video=videos, video_error=error,
+            primary = self.config.get('primary_stereo_uvc')
+            if primary:
+                videos = [v for v in videos if v['id'] != primary['id']]
+            return dict(serial=serial, video=videos, video_error=error, primary_stereo_uvc=primary,
                         next_name=devices.next_recording_name, offline=not self.connect_devices,
                         glove_protocol=self.config.get('glove_protocol', 'qnbot_legacy'),
                         serial_selection={kind: self.config.get(f'{kind}_port_override') or ''
@@ -2667,7 +2673,7 @@ class CaptureRoutes:
                         'cam_shape': [d.state['camera'].get(f'cam{cam}_shape') for cam in (0, 1)],
                         'preview_size': list(d.preview_size),
                         'physical_eyes': app.live_eye_labels(d.identity, d.calibration),
-                        'vision_sides': list(d.vision_sides),
+                        'vision_sides': [],
                         'vision_detected': [row['hand'] for row in d.state['pose'].get('hands', [])],
                         'previews_present': [
                             preview is not None and entry is not None and now - entry['arrived'] < 3
@@ -3047,6 +3053,11 @@ class CaptureRoutes:
                     raise ValueError('Invalid image')
                 image = app.review_frame_path(query.get('id', [''])[0], relative)
                 return self.send(200, image.read_bytes(), 'image/jpeg')
+            if path in ('/device-glove/protocol.js', '/device-glove/palm-pressure.js',
+                        '/device-glove/hand-model.js', '/device-glove/glove-skin.js',
+                        '/device-glove/wrist-imu.js', '/device-glove/monitor.js', '/device-glove/hand-posable.glb'):
+                content_type = 'model/gltf-binary' if path.endswith('.glb') else 'text/javascript; charset=utf-8'
+                return self.send(200, (WEB / path[1:]).read_bytes(), content_type)
             if path in ('/', '/index.html', '/app.js', '/style.css', '/guided-capture.js',
                         '/review_event_view.js', '/recorded-hand-view.js', '/exo-setup.js', '/contact-calibration.js',
                         '/paired-folder.js', '/station-paths.js', '/world.html', '/world.js', '/world-display.js', '/recording-world.js', '/recording-wrist.js',
@@ -3147,6 +3158,9 @@ class CaptureRoutes:
                 role, source = data.get('role'), data.get('source', '')
                 if not isinstance(source, str):
                     raise ValueError('请选择设备列表中的来源')
+                primary = app.config.get('primary_stereo_uvc')
+                if primary and (role == 'camera' or source == primary['id']):
+                    raise ValueError('该工作站已将 USB 双目相机绑定到主双目输入')
                 with dev.lock:
                     if dev.session:
                         raise ValueError('录制中不能切换来源')
@@ -3166,19 +3180,9 @@ class CaptureRoutes:
                             app.config['exo_sources'] = assignments
                 result = app.live_sources(refresh_video=False)
             elif path == '/api/live/vision':
-                if not app.connect_devices:
-                    raise ValueError('当前为离线整理模式')
-                sides = data.get('sides')
-                if not isinstance(sides, list) or len(sides) > 2 or any(side not in ('Left','Right') for side in sides):
-                    raise ValueError('请选择左手或右手')
-                sides = [side for side in ('Left','Right') if side in sides]
-                with dev.lock, app.lock:
-                    saved = read_json(app.config_path)
-                    saved['vision_pose_sides'] = sides
-                    dump_json(app.config_path, saved)
-                    app.config['vision_pose_sides'] = sides
-                    dev.set_vision_sides(sides)
-                result = {'sides': sides}
+                if data.get('sides') != []:
+                    raise ValueError('采集工作台已关闭视觉手部识别')
+                result = {'sides': []}
             elif path == '/api/recording-world/config':
                 world = app.recording_world()
                 world.configure(data.get('settings'), reset=data.get('reset') is True)
@@ -3220,7 +3224,7 @@ class CaptureRoutes:
                     result = {'session_id': dev.stop_recording(),
                               'exo': session.metadata.get('exo_live', {}) if session else {}}
             elif path == '/api/touch/baseline':
-                dev.calibrate_touch()
+                dev.calibrate_touch(hand=data.get('hand', 'left'))
             elif path == '/api/calibration/eye-assignment':
                 # The protocol names cam0/cam1, never "left/right eye": the binding comes
                 # from the operator covering one lens. Only streams the device actually
@@ -3606,13 +3610,13 @@ class CaptureRoutes:
             elif path == '/api/qnbot/calibration/open':
                 result = app.open_qnbot_calibration()
             elif path == '/api/qnbot/calibration/start':
-                result = app.devices.start_qnbot_calibration()
+                result = app.devices.start_qnbot_calibration(hand=data.get('hand', 'left'))
             elif path == '/api/qnbot/calibration/capture':
-                result = app.devices.capture_qnbot_calibration(data.get('request_id'))
+                result = app.devices.capture_qnbot_calibration(data.get('request_id'), hand=data.get('hand', 'left'))
             elif path == '/api/qnbot/calibration/cancel':
-                result = app.devices.cancel_qnbot_calibration()
+                result = app.devices.cancel_qnbot_calibration(hand=data.get('hand', 'left'))
             elif path == '/api/qnbot/calibration/reuse':
-                result = app.devices.reuse_qnbot_calibration()
+                result = app.devices.reuse_qnbot_calibration(hand=data.get('hand', 'left'))
             else:
                 return self.send(404, {'error': 'Not found'})
             self.send(200, result)

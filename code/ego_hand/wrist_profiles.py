@@ -378,6 +378,20 @@ def current(root=None):
     return station_profile_at(profiles(root), datetime.now(timezone.utc))
 
 
+def station_layouts(root=None):
+    """Resolve each glove independently at the same instant, including shared profiles."""
+    known = profiles(root)
+    when = datetime.now(timezone.utc)
+    result = {}
+    for side in ('left', 'right'):
+        candidates = {key: entry for key, entry in known.items()
+                      if any(marker.get('side', 'left') == side for marker in entry['profile']['markers'])}
+        profile = station_profile_at(candidates, when)
+        if profile:
+            result[side] = layouts(profile)[side]
+    return result
+
+
 def layouts(resolved) -> dict:
     """The resolved profile as the world_frame / marker_layout layout ({side: {frame, markers}})."""
     from scipy.spatial.transform import Rotation

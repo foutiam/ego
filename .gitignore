@@ -36,3 +36,6 @@ token.txt
 /code/ego_capture/capture_config.json
 **/service-config.json
 /local-data/
+/capture.local.json
+/recordings/
+/docs/waterlane_hardware-device.zip

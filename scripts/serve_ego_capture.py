@@ -117,6 +117,11 @@ class CaptureHandler(CaptureRoutes, BaseHTTPRequestHandler):
         pass
 
 
+class CaptureServer(ThreadingHTTPServer):
+    # Match the full workbench backlog when previews and calibration requests overlap.
+    request_queue_size = 256
+
+
 def workstation_config(config):
     if config is not None:
         return config
@@ -143,7 +148,7 @@ def main():
     add_phone_qr_arguments(parser)
     parser.add_argument('--offline', action='store_true', help='仅处理已保存录制，不打开串口')
     args = parser.parse_args()
-    with ThreadingHTTPServer(('127.0.0.1', args.port), CaptureHandler) as server:
+    with CaptureServer(('127.0.0.1', args.port), CaptureHandler) as server:
         app = Application(workstation_config(args.config), port=server.server_port, standalone=True, connect_devices=not args.offline)
         server.app = app
         inbox = IncomingRecordings(app.inbox)

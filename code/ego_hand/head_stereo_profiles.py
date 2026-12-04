@@ -62,6 +62,15 @@ def _write(path, value):
     os.replace(tmp, path)
 
 
+def profile_serial(identity):
+    """Map Windows camera device paths to the same key for archive reads and writes."""
+    serial = (identity or {}).get('serial')
+    if serial and identity.get('role') == 'uvc_stereo':
+        import hashlib
+        return 'uvc-' + hashlib.sha256(serial.encode('utf-8')).hexdigest()[:24]
+    return serial
+
+
 def _serial(value):
     s = str(value or '')
     if not SERIAL_PATTERN.match(s):
@@ -323,7 +332,7 @@ def apply_profile(calibration, body):
     """Replace both camera models and the stereo transform without modifying the input."""
     import numpy as np
     from .kinematics import matrix_to_quaternion_xyzw
-    serial = (calibration.get('camera_identity') or {}).get('serial')
+    serial = profile_serial(calibration.get('camera_identity'))
     if serial and serial != body['serial']:
         raise ValueError(f'头戴双目标定档属于 {body["serial"]}，当前相机是 {serial}')
     reported = dict(calibration.get('reported') or {})
@@ -355,7 +364,7 @@ def apply_profile(calibration, body):
 
 def effective_calibration(calibration, recording_id, root=None):
     """Return the recording's calibration with its bound profile, or the original device calibration."""
-    serial = (calibration.get('camera_identity') or {}).get('serial')
+    serial = profile_serial(calibration.get('camera_identity'))
     got = resolve(recording_id, root) if bound_sha256(recording_id, root) else None
     if got is None:
         return calibration, dict(source='factory_reported', serial=serial)

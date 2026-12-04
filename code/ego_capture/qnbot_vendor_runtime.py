@@ -196,14 +196,14 @@ NODE_NAMES = (
 )
 
 
-def create_skeleton():
+def create_skeleton(hand='left'):
     root = Path(qnbot_hand_openxr_hand.__file__).resolve().parent
-    path = root / "hands" / "openxr_hand" / "resources" / "pinocchio" / "left" / "skeleton.xml"
+    path = root / "hands" / "openxr_hand" / "resources" / "pinocchio" / hand / "skeleton.xml"
     model = mujoco.MjModel.from_xml_path(path.as_posix())
     data = mujoco.MjData(model)
     mujoco.mj_resetData(model, data)
     site_ids = {
-        name: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "left_" + name)
+        name: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, hand + "_" + name)
         for name in NODE_NAMES
     }
     if any(site_id < 0 for site_id in site_ids.values()):
@@ -216,10 +216,10 @@ def create_skeleton():
     return model, data, site_ids, joint_ids
 
 
-def update_skeleton(model, data, site_ids, joint_ids, joints):
+def update_skeleton(model, data, site_ids, joint_ids, joints, hand="left"):
     for raw_name, raw_value in joints.items():
         name = str(raw_name)
-        candidates = (name, "left_" + name, name.removeprefix("left_"))
+        candidates = (name, hand + "_" + name, name.removeprefix(hand + "_"))
         joint_name = next((candidate for candidate in candidates if candidate in joint_ids), None)
         if joint_name is not None:
             data.qpos[joint_ids[joint_name]] = float(raw_value)
@@ -431,7 +431,8 @@ def run_external_calibration(sdk, emit) -> None:
 
 def main() -> int:
     root = Path(sys.argv[1])
-    side = Side.LEFT
+    hand = sys.argv[2] if len(sys.argv) > 2 else "left"
+    side = Side(hand)
     device = DeviceSpec.glove(side=side, connection=ExternalConnection())
     target = Target(kind=TargetKind.HAND, name="openxr_hand", side=side)
     config = QnBotConfig(
@@ -471,11 +472,11 @@ def main() -> int:
     sdk = QnBotSDK.create(
         config,
         modules=(GloveModule(),),
-        calibration_store=CalibrationStore(path=root / "qnbot-calibration"),
+        calibration_store=CalibrationStore(path=root / ("qnbot-calibration" if hand == "left" else "qnbot-calibration-right")),
         calibration_interaction=calibration_interaction,
     )
     try:
-        skeleton_model, skeleton_data, skeleton_sites, skeleton_joints = create_skeleton()
+        skeleton_model, skeleton_data, skeleton_sites, skeleton_joints = create_skeleton(hand)
         skeleton_error = None
     except Exception as exc:
         skeleton_model = skeleton_data = skeleton_sites = skeleton_joints = None
@@ -487,11 +488,11 @@ def main() -> int:
         if skeleton_model is None or not hasattr(command, "joints"):
             return
         positions, orientations = update_skeleton(
-            skeleton_model, skeleton_data, skeleton_sites, skeleton_joints, command.joints
+            skeleton_model, skeleton_data, skeleton_sites, skeleton_joints, command.joints, hand
         )
         emit({"kind": "skeleton_pose", "value": {
             "timestamp_sec": float(command.timestamp),
-            "hand_side": "left",
+            "hand_side": hand,
             "coordinate_frame": "wrist_local",
             "names": list(NODE_NAMES),
             "positions_local": positions,

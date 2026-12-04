@@ -4,6 +4,9 @@ from collections import Counter
 from itertools import combinations
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import lru_cache
+import json
+from pathlib import Path
 import time
 import warnings
 
@@ -57,7 +60,7 @@ def select_layout(root, profile_id):
 
 
 def live_head_stereo(identity):
-    serial = (identity or {}).get('serial')
+    serial = head_stereo_profiles.profile_serial(identity)
     if not serial:
         return None
     try:
@@ -136,13 +139,13 @@ class EditorFrameUnavailable(ValueError):
     """No fresh camera frame is available yet."""
 
 
-def frame_for_editor(app, *, latest_stereo=False, position=False):
+def frame_for_editor(app, *, latest_stereo=False, position=False, use_world_cache=True):
     devices = app.devices
     with devices.lock:
         if devices.session or devices.state['mode'] != 'live':
             raise ValueError('请在实时录制开始前调整标定')
         generation = devices.serial_generation['camera']
-    frame = app.recording_world().wrist_editor_frame()
+    frame = app.recording_world().wrist_editor_frame() if use_world_cache else None
     if frame and frame['generation'] == generation and not (latest_stereo or position):
         return frame
     with devices.lock:
@@ -633,10 +636,95 @@ def exposure_cursor(after):
     return after
 
 
+@lru_cache(maxsize=2)
+def standard_block(side='left'):
+    path = Path(__file__).resolve().parents[2] / 'configs' / 'world-space-left.example.json'
+    block = json.loads(path.read_text(encoding='utf-8'))
+    if block['marker_frame'] != 'block_local' or block['marker_dictionary'] != 'APRILTAG_36h11':
+        raise ValueError('标准标定块的标签字典或坐标系不符')
+    faces = {row['idx']: (row['side_m'], _matrix(marker_layout.marker_in_wrist(row)))
+             for row in block['markers']}
+    if side == 'left':
+        return faces
+    if side != 'right':
+        raise ValueError('请选择左手或右手')
+    # Same folded shell. Match the two print nets by position (centre, top,
+    # right, bottom, left), including each face's printed orientation.
+    return {right: faces[left] for right, left in ((7, 1), (8, 4), (9, 3), (10, 2), (11, 5))}
+
+
+def manual_block_base(root, side):
+    known = {key: entry for key, entry in wrist_profiles.profiles(root).items()
+             if entry['profile']['markers'][0].get('side', 'left') == side}
+    profile = wrist_profiles.station_profile_at(known, datetime.now(timezone.utc))
+    mount = np.eye(4)
+    if profile:
+        rows = wrist_profiles.layouts(profile)[side]['markers']
+        faces = standard_block(side)
+        # Earlier right-hand manual profiles stored the left print IDs. Recover
+        # their block offset for editing only; live detection uses the right net.
+        if side == 'right' and not any(r['idx'] in faces for r in rows):
+            faces = standard_block('left')
+        for idx, (size, block_from_tag) in faces.items():
+            row = next((r for r in rows if r['idx'] == idx and np.isclose(r['side_m'], size)), None)
+            if row is not None:
+                mount = _matrix(marker_layout.marker_in_wrist(row)) @ np.linalg.inv(block_from_tag)
+                break
+    return profile, mount
+
+
+def manual_block_edits(side, offset, angles, flip):
+    mount = apply_values(dict(offsetMm=offset, rotationDeg=angles))
+    if flip not in ('none', 'x', 'y', 'z'):
+        raise ValueError('请选择有效的翻转方向')
+    if flip != 'none':
+        # Rotate around a wrist-local axis through the block origin. Its offset stays fixed.
+        half_turn = Rotation.from_euler(flip, 180, degrees=True).as_matrix()
+        mount[:3, :3] = half_turn @ mount[:3, :3]
+    return [values_from_mount(idx, size, mount @ block_from_tag)
+            for idx, (size, block_from_tag) in standard_block(side).items()]
+
+
+def manual_block(app, data):
+    side = data.get('hand_side')
+    if side not in ('left', 'right'):
+        raise ValueError('请选择左手或右手')
+    action = data['action']
+    if action == 'manual_block_frame':
+        edits = manual_block_edits(side, data.get('offsetMm'), data.get('baseRotationDeg'), data.get('flip'))
+        rows = edited_rows({}, edits)
+        frame = editor_preview(app, side, {}, rows, next(iter(rows)), position=True,
+                              full_scan=data.get('full_scan') is True,
+                              watch=dict(after=exposure_cursor(data.get('after'))))
+        if not frame.get('edited'):
+            seen = {m['idx'] for m in frame.get('markers', []) if any(m['eyes'])}
+            if seen and not seen.intersection(rows):
+                if (12 if side == 'right' else 6) in seen:
+                    frame['hint'] = '已看到腕贴，请让相机也看清手背标定块的顶面或侧面。'
+                elif seen.intersection(standard_block('left' if side == 'right' else 'right')):
+                    frame['hint'] = '画面里是另一只手的标定块，请核对所选手套。'
+        return frame
+    current = wrist_profiles.current(app.root) if action == 'manual_block_save' else None
+    profile, mount = manual_block_base(app.root, side)
+    sha = profile and profile['sha256']
+    pose = values_from_mount(0, 0, mount)
+    if action == 'manual_block_setup':
+        return dict(hand_side=side, sha256=sha, offsetMm=pose['offsetMm'], baseRotationDeg=pose['rotationDeg'])
+    if 'sha256' not in data or sha != data['sha256']:
+        raise ValueError('这只手的档案已更新，请重新载入后再调整')
+    edits = manual_block_edits(side, data.get('offsetMm'), pose['rotationDeg'], data.get('flip'))
+    return save_editor(app, dict(edits=edits, sha256=sha, active_id=current and current['activeProfileId']),
+                       {}, sha, side, profile and profile['profile'])
+
+
 def handle(app, data):
     action = data.get('action')
     if action == 'setup':
         return setup(app.root)
+    if action in ('auto_mount_start', 'auto_mount_step'):
+        raise ValueError('视觉关键点自动标定已关闭，请刷新页面并使用手动标定')
+    if action in ('manual_block_setup', 'manual_block_frame', 'manual_block_save'):
+        return manual_block(app, data)
     profile_id = data.get('profile_id') or ''
     if not isinstance(profile_id, str):
         raise ValueError('请选择有效的腕部档案')

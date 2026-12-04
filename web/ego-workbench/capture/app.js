@@ -643,6 +643,10 @@ function renderLiveSources() {
   for (const select of sourceSelects) {
     const serialRole = select.dataset.captureSerial;
     const role = serialRole || select.dataset.captureExo;
+    if (role === 'camera' && liveSources?.primary_stereo_uvc) {
+      select.replaceChildren(new Option(liveSources.primary_stereo_uvc.label + ' · USB 双目', ''));
+      continue;
+    }
     const selected = serialRole ? liveSources?.serial_selection[role] : liveSources?.exo[role]?.id;
     const choices = serialRole
       ? (liveSources?.serial.serial_ports || []).map(row => ({
@@ -687,6 +691,7 @@ async function refreshLiveSources() {
 }
 
 $('liveRefreshSources').onclick = refreshLiveSources;
+$('refreshCalibGloves').onclick = refreshLiveSources;
 for (const select of sourceSelects) {
   select.onchange = async () => {
     const role = select.dataset.captureSerial || select.dataset.captureExo;
@@ -695,10 +700,7 @@ for (const select of sourceSelects) {
     setRecordingButtons(Boolean(state?.recording));
     try {
       liveSources = await post('/api/live/source', {role, source});
-      if (role === 'glove') {
-        touchBuf.length = 0;
-        paintGlove(null, $('gloveRawPreview'));
-      }
+      if (role === 'glove' || role === 'glove_right') deviceGloves.update(role === 'glove_right' ? 'right' : 'left', null, null);
       await pollState();
     } catch (error) {
       toast(error.message);
@@ -709,31 +711,18 @@ for (const select of sourceSelects) {
   };
 }
 
-function paintGlove(grid, canvas) {
-
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (!Array.isArray(grid) || !grid.length || !grid[0]?.length) return null;
-  const w = canvas.width / grid[0].length, h = canvas.height / grid.length;
-  let peak = 0;
-  grid.forEach((row, y) => row.forEach((value, x) => {
-    peak = Math.max(peak, value);
-    if (value > 0) {
-      ctx.fillStyle = 'rgba(109, 222, 193, ' + Math.min(1, 0.18 + value / 55) + ')';
-      ctx.fillRect(x*w, y*h, w-1, h-1);
-    }
-  }));
-  return peak;
+const themeButton = $('stationTheme');
+const themeKey = 'ego.capture.waterlane-theme';
+function setStationTheme(light) {
+  document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  themeButton.textContent = light ? '切换深色' : '切换浅色';
 }
-function renderQuickGlove(g, stale, right = false) {
-  const peak = paintGlove(stale ? null : g?.pressure, $(right ? 'gloveRightRawPreview' : 'gloveRawPreview'));
-  const status = $(right ? 'gloveRightLiveStatus' : 'gloveLiveStatus');
-  status.dataset.ready = String(peak !== null);
-  const message = peak === null
-    ? g?.message || state?.[right ? 'glove_right' : 'glove']?.message || '等待手套数据'
-    : '触觉数据接收中 · 原始峰值 ' + peak + (g.skeleton_ready || g.skeleton_pose ? ' · 骨架有输出' : '');
-  if (status.textContent !== message) status.textContent = message;
-}
+try { setStationTheme(localStorage.getItem(themeKey) === 'light'); }
+catch { setStationTheme(false); }
+themeButton.onclick = () => {
+  setStationTheme(document.documentElement.dataset.theme !== 'light');
+  try { localStorage.setItem(themeKey, document.documentElement.dataset.theme); } catch {}
+};
 
 function recordingBlocker() {
   if (!state || stateStaleSince) return '正在等待采集服务';
@@ -824,9 +813,11 @@ function setRecordingButtons(recording) {
   $('recordingName').disabled = recording || recordStartPending;
   $('recordingName').placeholder = recording ? activeCaptureName || nextCaptureName : nextCaptureName || '录制 001';
   for (const select of sourceSelects) {
-    select.disabled = !liveSources || liveSources.offline || recording || recordStartPending || liveSourcesPending;
+    select.disabled = !liveSources || liveSources.offline || recording || recordStartPending || liveSourcesPending ||
+      (select.dataset.captureSerial === 'camera' && Boolean(liveSources.primary_stereo_uvc));
   }
   $('liveRefreshSources').disabled = liveSourcesPending || recording;
+  $('refreshCalibGloves').disabled = liveSourcesPending || recording;
   window.recordingWorld?.setRecording(recording, recordStartPending);
   window.recordingWrist?.setRecording(recording || recordStartPending);
   const ready = $('recordReadiness');
@@ -902,23 +893,68 @@ window.addEventListener('storage', event => {
   }
 });
 
+function renderGloveCalibration(g, hand) {
+  const control = id => $(id + (hand === 'right' ? 'Right' : ''));
+  const calibrationState = g.calibration_state;
+  const bridgeBuild = (calibrationState && calibrationState.build) || g.bridge_build || '';
+  if (calibrationState && control('qnbotCalibrationState')) {
+    const phase = calibrationState.phase;
+    const detail = calibrationState.message ||
+      (phase === 'awaiting_capture'
+        ? '等待采集当前姿势：' + (calibrationState.prompt || '')
+        : phase === 'capturing'
+          ? '采集中：' + (calibrationState.prompt || '') + '（' + (calibrationState.captured ?? 0) +
+            '/' + (calibrationState.sample_count ?? '?') + '）'
+          : phase === 'starting'
+            ? '标定启动中：本次会重新采集，请按提示摆姿势'
+            : phase === 'finalizing'
+              ? '标定记录已写入，正在启用官方输出…'
+              : phase === 'complete'
+                ? '标定完成，官方输出已启用'
+                : phase === 'reused'
+                  ? '使用上次标定成果（未重新采集）：官方输出已启用'
+                  : phase === 'absent'
+                    ? '尚无标定记录：官方输出未启用'
+                    : phase === 'error' ? '标定失败' : phase || '标定中');
+    control('qnbotCalibrationState').textContent = detail;
+    control('qnbotCalibrationState').title = [calibrationState.record_id, calibrationState.record_written, bridgeBuild]
+      .filter(Boolean).join(' · ');
+  } else {
+    control('qnbotCalibrationState').textContent = g.retargeting_status || '等待手套数据';
+  }
+  const phase = calibrationState?.phase;
+  const active = ['starting','awaiting_capture','capturing','finalizing'].includes(phase);
+  const ready = g.connected && !g.stale && g.retargeting_status === 'ready';
+  control('startQnBotCalibration').disabled = !ready || active;
+  control('reuseQnBotCalibration').disabled = !ready || active;
+  control('captureQnBotCalibration').disabled = !ready || phase !== 'awaiting_capture';
+  control('cancelQnBotCalibration').disabled = !active;
+  control('calibBaselineStatus').textContent = !g.connected ? '手套未连接' :
+    g.calibrating ? '采集中，请静置 3 秒' : g.baseline_message ||
+    (g.pressure_baseline_ready ? '已采集压感基线' : '待采集静置基线');
+  control('calibTouchBaseline').disabled = !g.connected || g.stale || g.calibrating;
+}
+
 function renderState() {
   if (!state) return;
   checkOrigin(state);
   const dev = state;
-  const c = dev.camera, g = dev.glove, pose = dev.pose || {};
+  const c = dev.camera, g = dev.glove;
   dot($('cameraDot'), deviceCls(c));
   $('cameraStatus').textContent = !c.connected ? '未连接' : c.stale ? '等待画面' : '在线';
   $('cameraStatus').title = c.message || '';
   const gloves = [[g, '左手'], [dev.glove_right, '右手']];
+  const right = dev.glove_right;
+  $('calibRightGloveStatus').textContent = liveSourcesError ||
+    (right?.connected && !right.stale && right.frames > 0
+      ? [right.port, '已接收 ' + right.frames + ' 帧', (right.rate_hz ?? '—') + ' Hz'].filter(Boolean).join(' · ')
+      : right?.connected ? '已连接，等待读取右手数据' : right?.message || '选择右手串口后连接');
   const receiving = gloves.filter(([link]) => link?.connected && !link.stale);
   const connected = gloves.some(([link]) => link?.connected);
   dot($('gloveDot'), receiving.length ? 'ok' : connected ? 'warn' : 'bad');
   $('gloveStatus').textContent = receiving.length === 2 ? '双手在线' :
     receiving.length === 1 ? receiving[0][1] + '在线' : connected ? '等待数据' : '未连接';
   $('gloveStatus').title = gloves.map(([link, side]) => [side, link?.message].filter(Boolean).join(' · ')).join('\n');
-  $('poseStatus').title = [pose.message, pose.timing_ms && '推理 ' + pose.timing_ms.ema_ms + ' ms']
-    .filter(Boolean).join(' · ');
   $('notice').textContent = dev.notice || '';
   const replaying = dev.mode === 'replay';
   $('modeTag').textContent = replaying ? '回放模式（无触觉）' : '实时模式';
@@ -938,60 +974,8 @@ function renderState() {
   $('sessGlove').textContent = fmtSess(pd && pd.glove);
   $('clockStatus').textContent = '相机校时 · ' + (c.clock_status || '未发送') + ' · 视触对齐未验证';
   const rec = dev.recording;
-  const calibrationState = g.calibration_state;
-  /* Which bridge source is live: the page is served from disk on every request
-     but the bridge process keeps running the module it imported, so after a code
-     change this stamp is the only visible difference between "the fix ran" and
-     "the station still needs a restart". bridge_build comes from the bridge's
-     'ready' message, build from its calibration states. */
-  const bridgeBuild = (calibrationState && calibrationState.build) || g.bridge_build || '';
-  if (calibrationState && $('qnbotCalibrationState')) {
-    /* The buttons follow the bridge's real phase. A run is active only between
-       'starting' and its terminal phase, and the bridge emits 'complete' only
-       after the SDK actually returned a calibration record, so a failed or
-       refused run can no longer leave the panel claiming success. */
-    const phase = calibrationState.phase;
-    const active = phase === 'starting' || phase === 'awaiting_capture' ||
-      phase === 'capturing' || phase === 'finalizing';
-    const detail = calibrationState.message ||
-      (phase === 'awaiting_capture'
-        ? '等待采集当前姿势：' + (calibrationState.prompt || '')
-        : phase === 'capturing'
-          ? '采集中：' + (calibrationState.prompt || '') + '（' + (calibrationState.captured ?? 0) +
-            '/' + (calibrationState.sample_count ?? '?') + '）'
-          : phase === 'starting'
-            ? '标定启动中：本次会重新采集，请按提示摆姿势'
-            : phase === 'finalizing'
-              ? '标定记录已写入，正在启用官方输出…'
-              : phase === 'complete'
-                ? '标定完成，官方输出已启用'
-                : phase === 'reused'
-                  ? '使用上次标定成果（未重新采集）：官方输出已启用'
-                  : phase === 'absent'
-                    ? '尚无标定记录：官方输出未启用'
-                    : phase === 'error' ? '标定失败' : phase || '标定中');
-    /* The bridge reuses a stored record at startup, so this panel must be able to
-       report that state: with a record on disk the official output is up and the
-       page must not keep asking for a calibration that already exists. */
-    lastCalibPhase = phase;
-    lastCalibRequest = calibrationState.request_id || null;
-    $('qnbotCalibrationState').textContent = detail;
-    $('qnbotCalibrationState').title = [calibrationState.record_id, calibrationState.record_written, bridgeBuild]
-      .filter(Boolean).join(' · ');
-    $('startQnBotCalibration').disabled = active;
-    $('reuseQnBotCalibration').disabled = active;
-    $('captureQnBotCalibration').disabled = phase !== 'awaiting_capture';
-    $('cancelQnBotCalibration').disabled = !active;
-  } else if ($('qnbotCalibrationState')) {
-    /* No calibration message yet (fresh station, bridge still starting). The
-       build stamp is the one thing worth showing: it is how an operator can see
-       that the running bridge is the source they expect. */
-    $('qnbotCalibrationState').textContent = '尚未开始' +
-      (bridgeBuild ? ' · 桥构建 ' + bridgeBuild : '');
-  }
-  $('calibBaselineStatus').textContent = !g.connected ? '手套未连接' :
-    g.pressure_baseline_ready ? '已采集压感基线' : g.baseline_ready ? '已采集字节基线' : '待采集静置基线';
-  $('calibTouchBaseline').disabled = !g.connected;
+  renderGloveCalibration(g, 'left');
+  renderGloveCalibration(right || {}, 'right');
   if (rec) {
     $('recordTimer').textContent = formatRecordTimer(rec);
     setRecordingButtons(true);
@@ -1001,99 +985,12 @@ function renderState() {
     setRecordingButtons(false);
     $('recordingInfo').textContent = '';
   }
-  $('touchValue').textContent = '原始相对值，尚未换算为压力';
-  /* Preview frames, touch curve and sensor bars are owned by the fast
-     /api/live/meta and /api/live/touch loops, not by this 2 s status poll. */
   if (state.job) renderJob(state.job);
   else $('jobPanel').classList.add('hidden');
   if (!$('quality').hidden) renderQualityJob(state.job);
   if (Date.now() - lastImportPoll > 12000) loadImports();
   setCopyableText('outputPath', state.output_root);
   renderPhoneQrAddress();
-}
-
-/* ---- touch rendering ---- */
-function drawTouch(hist) {
-  const cv = $('touchCanvas'), ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, cv.width, cv.height);
-  ctx.strokeStyle = '#25303a'; ctx.strokeRect(0.5, 0.5, cv.width - 1, cv.height - 1);
-  if (!hist.length) { ctx.fillStyle = '#93a3b0'; ctx.fillText('等待手套数据', 12, 24); return; }
-  let monoMax = hist[hist.length - 1][1], span = 10e9;
-  const peak = Math.max(1, ...hist.map(s => s[2] == null ? 0 : s[2]));
-  ctx.strokeStyle = '#4fc3f7'; ctx.beginPath();
-  for (const [, mono, score] of hist) {
-    if (score == null) continue;
-    const x = cv.width - (monoMax - mono) / span * cv.width;
-    const y = cv.height - 8 - Math.min(score / peak, 1) * (cv.height - 20);
-    x >= 0 ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-  }
-  ctx.stroke();
-  ctx.fillStyle = '#93a3b0'; ctx.fillText('最近 10 s · 原始相对响应 · 峰值 ' + peak.toFixed(1), 10, 14);
-}
-const FINGER_COLORS = {index:'#4fc3f7', middle:'#aed581', ring:'#ffb74d', pinky:'#f48fb1', thumb:'#9575cd'};
-const FINGER_ZH = {index:'食指', middle:'中指', ring:'无名指', pinky:'小指', thumb:'拇指'};
-function drawSensors(g) {
-  const cv = $('sensorCanvas'), ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, cv.width, cv.height);
-  const vals = g.values || [], n = vals.length || 1, w = cv.width / n;
-  const max = Math.max(1, ...vals);
-  const labels = g.channel_labels || [];
-  const every = n > 28 ? 2 : 1; // thin out CH labels so 54 bars stay readable
-  vals.forEach((v, i) => {
-    const h = v / max * (cv.height - 24);
-    const lab = labels[i] || '';
-    const finger = Object.keys(FINGER_COLORS).find(f => lab.startsWith(f));
-    const base = finger ? FINGER_COLORS[finger] : '#93a3b0';
-    ctx.fillStyle = base + Math.round(40 + 160 * v / max).toString(16).padStart(2, '0');
-    ctx.fillRect(i * w + 1, cv.height - 18 - h, Math.max(2, w - 2), h);
-    if (i % every === 0) {
-      ctx.fillStyle = '#93a3b0'; ctx.font = '8px sans-serif';
-      ctx.fillText(String(g.offsets ? g.offsets[i] : i), i * w, cv.height - 5);
-    }
-  });
-  ctx.fillStyle = '#93a3b0'; ctx.font = '11px sans-serif';
-  const confirmed = g.channel_map_source && g.channel_map_source !== 'unconfirmed';
-  ctx.fillText(n + ' 通道原始字节值 · ' + (confirmed ? '分组来自探针证据（未显式确认）' : '位置映射未确认'), 8, 12);
-  $('sensorSummary').textContent = g.finger_scores && confirmed
-    ? '各指峰值（位点中位正增量）：' + Object.entries(g.finger_scores)
-        .map(([f, v]) => (FINGER_ZH[f] || f) + ' ' + v.toFixed(1)).join(' · ')
-    : (g.channel_map_source === 'unconfirmed'
-      ? '通道到手指的映射未确认：以上 CH 编号为字节偏移，不代表手指。' : '');
-}
-
-/* One colour mapping for the raw pressure grid, shared by this card's heatmap (page 01) and the
-   pose viewport's no-pose panel, so the two cannot drift apart: blue at idle, red at the frame
-   maximum. */
-function pressureCellColor(level) {
-  const t = clamp01(level);
-  return 'hsl(' + (210 - 210 * t) + ' 75% ' + (28 + t * 42) + '%)';
-}
-
-function drawPressure(grid) {
-  const cv = $('pressureCanvas'), ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, cv.width, cv.height);
-  if (!Array.isArray(grid) || grid.length !== 23) {
-    ctx.fillStyle = '#93a3b0'; ctx.fillText('等待 23×20 压感网格', 12, 24); return;
-  }
-  const rows = 23, cols = 20, cellW = cv.width / cols, cellH = (cv.height - 24) / rows;
-  let maximum = 1;
-  grid.forEach(row => row.forEach(value => { maximum = Math.max(maximum, value); }));
-  grid.forEach((row, y) => row.forEach((value, x) => {
-    ctx.fillStyle = pressureCellColor(value / maximum);
-    ctx.fillRect(x * cellW, 20 + y * cellH, Math.ceil(cellW), Math.ceil(cellH));
-  }));
-  ctx.strokeStyle = '#25303a'; ctx.strokeRect(0.5, 20.5, cv.width - 1, cv.height - 24 - 1);
-  ctx.fillStyle = '#93a3b0'; ctx.font = '11px sans-serif';
-  /* The panel stays raw on purpose: it is the signal view. The residual is printed next to it so the
-     resting offset (glove fit, strap, a fold) is visibly separated from a load, because the colour
-     ramp alone cannot tell the two apart. */
-  const residual = handPressureBaseline() ? handPressureResidualGrid() : null;
-  const residualMax = residual ? handPressureGridMax(residual) : null;
-  ctx.fillText('23×20 原始 uint8 压感网格 · 当前最大值 ' + maximum
-    + (residual ? ' · 减静置基线后最大 ' + residualMax : ' · 未采集静置基线'), 8, 13);
-  $('pressureValue').textContent = '压感原始值 0–255 · 最大 ' + maximum
-    + (residual ? ' · 静置基线残差最大 ' + residualMax + '（3D 图层按残差阈值画接触）'
-                : ' · 未采集静置基线：3D 图层不画接触圆垫');
 }
 
 /* Live EMF hemisphere alarm (2026-12-01, recording 015: the thumb's EMF hemisphere was locked the wrong way at
@@ -1127,104 +1024,6 @@ function renderEmfHemisphere(side, verdict) {
   if (!captureHidden()) toast(lines[0], 'warn');
 }
 
-const EMF_FINGERS = ['拇指', '食指', '中指', '无名指', '小指'];
-function renderEmfPose(emf) {
-  const grid = $('emfPoseGrid');
-  if (!emf || !Array.isArray(emf.fingers)) return;
-  grid.replaceChildren();
-  const side = Number(emf.hand_side) === 1 ? '左手' : (Number(emf.hand_side) === 0 ? '右手' : '未知手');
-  const valid = emf.fingers.filter((f) => f.valid).length;
-  $('emfPoseTag').textContent = side + ' · seq ' + emf.stream_sequence
-    + ' · 有效 ' + valid + '/' + emf.fingers.length;
-  emf.fingers.forEach((finger, index) => {
-    const item = document.createElement('div'); item.className = 'pose-item';
-    const position = finger.position_mm || {};
-    const quaternion = finger.quaternion || {};
-    const status = finger.valid ? '有效' : '无效';
-    /* A zero bit means the vendor says these 14 bytes must not be used as a pose, so the page
-       says which bit failed instead of leaving a bare '无效' that reads like a page error. */
-    const why = finger.valid ? '' : '<small>valid_mask 第 ' + index + ' 位 = 0：设备本帧未上报该指位姿</small>';
-    item.innerHTML = '<b>' + EMF_FINGERS[index] + '</b><span class="pose-valid ' +
-      (finger.valid ? 'ok' : 'bad') + '">' + status + '</span>' +
-      '<small>xyz mm: ' + (finger.valid ?
-        [position.x, position.y, position.z].map(v => Number(v).toFixed(2)).join(' / ') : '不使用') +
-      '</small><small>quat wxyz: ' + (finger.valid ?
-        [quaternion.w, quaternion.x, quaternion.y, quaternion.z].map(v => Number(v).toFixed(3)).join(' / ') : '不使用') +
-      '</small>' + why;
-    grid.append(item);
-  });
-}
-
-function renderJointCommand(glove) {
-  const command = glove && glove.joint_command;
-  const status = (glove && glove.retargeting_status) || '未连接';
-  /* The bridge keeps the last calibration_state it emitted, so this badge can
-     report the real phase instead of claiming 'awaiting calibration' forever
-     after a run already completed (or failed) in this session. */
-  const calib = glove && glove.calibration_state;
-  const calibPhase = calib && calib.phase;
-  /* 'reused' means the workflow is running on the record already on disk, which
-     the bridge does at startup (no re-measurement). Anything that reads "please
-     calibrate first" has to treat that like a completed calibration, or the page
-     asks for a calibration that already exists. */
-  const calibEnabled = calibPhase === 'complete' || calibPhase === 'reused';
-  const calibSource = calibPhase === 'reused' ? '使用上次标定成果' : '本次已重新采集';
-  $('retargetStatus').textContent = status !== 'ready' ? status
-    : (calibPhase === 'complete' ? 'SDK 已连接 · 标定完成'
-      : (calibPhase === 'reused' ? 'SDK 已连接 · 使用上次标定成果'
-        : (calibPhase === 'error' ? 'SDK 已连接 · 标定失败'
-          : (calibPhase === 'absent' ? 'SDK 已连接 · 尚无标定记录' : 'SDK 已连接 · 等待标定'))));
-  $('skeletonStatus').textContent = glove && glove.skeleton_api
-    ? (glove.skeleton_pose
-      ? '25 点骨骼：已生成 wrist_local 坐标，位置 m，四元数 xyzw。'
-      : (calibEnabled
-        ? '25 点骨骼模型已加载，官方输出已启用（' + calibSource + '），等待 skeleton_pose 输出。'
-        : '25 点骨骼模型已加载，但尚无输出；请先完成 OpenXR 手套标定。'))
-    : '25 点骨骼不可用：' + ((glove && glove.skeleton_error) || 'SDK skeleton model 未加载');
-  const box = $('jointCommandGrid');
-  if (!command || !command.joints) {
-    box.replaceChildren();
-    const empty = document.createElement('span'); empty.className = 'muted';
-    empty.textContent = status === 'ready'
-      ? (calibEnabled
-        ? '官方算法已连接（' + calibSource + '），尚无关节角输出；有效手套帧到达后即输出。'
-        : '官方算法已连接，但尚无关节角输出；请先完成 glove.left → hand.openxr_hand.left 标定。')
-      : '等待官方关节角输出。';
-    box.append(empty);
-    return;
-  }
-  box.replaceChildren();
-  Object.entries(command.joints).forEach(([name, value]) => {
-    const item = document.createElement('div'); item.className = 'joint-item';
-    item.innerHTML = '<b>' + name + '</b><span>' + Number(value).toFixed(4) + ' rad</span>';
-    box.append(item);
-  });
-  if (glove.skeleton_pose && Array.isArray(glove.skeleton_pose.names)) {
-    const pose = glove.skeleton_pose;
-    pose.names.map((name, index) => [name, index]).forEach(([name, index]) => {
-      const item = document.createElement('div'); item.className = 'joint-item';
-      const p = pose.positions_local[index] || [0, 0, 0];
-      item.innerHTML = '<b>骨骼 ' + name + '</b><span>(' + p.map(v => Number(v).toFixed(3)).join(', ') + ') m</span>';
-      box.append(item);
-    });
-  }
-}
-
-/* ---- 25-point hand skeleton viewport (2026-09-20) ----
-   Until now the skeleton_pose nodes were only listed as text rows, so there was
-   no visual hand pose at all. The bridge already sends everything a real
-   wireframe needs: skeleton_pose = {names[25], positions_local[25][3] in metres,
-   orientations_local_xyzw[25][4]} in the wrist_local frame. The node list is
-   fixed (wrist + 4 thumb joints + 4 fingers x 5 joints), so the parent chain
-   below rebuilds the topology from names alone — no extra server field, no
-   invented geometry. Model axes, verified against live data: +z runs along the
-   fingers (wrist 0 -> extended middle tip ~0.15 m), +y points to the thumb,
-   +x is the palm normal. */
-/* Last calibration phase the bridge reported, kept for the empty viewport: with a
-   stored record the bridge enables the official output at startup, so the empty
-   state must say "waiting for the first frame", not "calibrate first". */
-let lastCalibPhase = null;
-let lastCalibRequest = null;
 const HAND_CHAINS = [
   ['thumb', ['thumb_metacarpal', 'thumb_proximal', 'thumb_distal', 'thumb_tip']],
   ['index', ['index_metacarpal', 'index_proximal', 'index_intermediate', 'index_distal', 'index_tip']],
@@ -1241,7 +1040,6 @@ const HAND_BONES = (() => {
   return bones;
 })();
 const HAND_TIPS = HAND_CHAINS.map(([finger, nodes]) => [finger, nodes[nodes.length - 1]]);
-const HAND_TIP_NAMES = new Set(HAND_TIPS.map(([, tip]) => tip));
 const HAND_NODE_FINGER = (() => {
   const map = { wrist: 'wrist' };
   for (const [finger, nodes] of HAND_CHAINS) for (const node of nodes) map[node] = finger;
@@ -1250,15 +1048,6 @@ const HAND_NODE_FINGER = (() => {
 const HAND_COLORS = { wrist: '#e7edf2', thumb: '#9575cd', index: '#4fc3f7', middle: '#aed581', ring: '#ffb74d', little: '#f48fb1' };
 const HAND_FINGER_ZH = { wrist: '腕', thumb: '拇指', index: '食指', middle: '中指', ring: '无名指', little: '小指' };
 
-const HAND_VIEW_W = 460, HAND_VIEW_H = 540, HAND_VIEW_DPR = 2;
-const HAND_STEREO_W = 720, HAND_STEREO_H = 236, HAND_STEREO_DPR = 2;
-const HAND_MODEL_CENTER = [0, 0, 0.075];  // wrist sits at z=0, extended tip ~0.15 m
-const HAND_REF_RADIUS = 0.15;             // metres, fixed: one px-per-metre for every
-                                          // frame, so a curled hand honestly reads smaller
-const HAND_VIEW_HOME = { yaw: -0.55, pitch: 0.28 };
-/* finger_scores keys come from contact_sites[].finger (index/middle/ring/pinky/thumb, see
-   station_config.json), while the skeleton chains call the little finger 'little'. The tactile
-   layer translates the one to the other instead of guessing a match. */
 const HAND_TACTILE_SITE = { thumb: 'thumb', index: 'index', middle: 'middle', ring: 'ring', little: 'pinky' };
 /* ---- pressure layer: one pad per taxel, placed on the pose (2026-09-23) ----
    The glove reports one 23x20 uint8 pressure grid per frame. Its region partition is
@@ -1580,100 +1369,8 @@ function handPressurePads(names, positions, side, options = {}) {
   };
 }
 
-const handView = { yaw: HAND_VIEW_HOME.yaw, pitch: HAND_VIEW_HOME.pitch, zoom: 1, drag: false, lastX: 0, lastY: 0, lastPose: null, legendBuilt: false,
-                   frame: 'wrist_local', tactile: true, pressure: true, cam0: null, cam0Busy: false, cam0Error: null };
 const clamp01 = (v) => v < 0 ? 0 : (v > 1 ? 1 : v);
 
-/* Model -> screen. View basis: screen-right = +y (thumb side), screen-up = +z
-   (fingers), depth = +x, so the camera sits on the -x side and looks at the
-   PALM. Which side is the palm was measured, not assumed: under the joint ranges
-   the shipped model declares for itself, flexion carries the fingertips towards
-   -x (13 of the 14 flexion joints, mean x-component -0.66, and a human finger
-   joint flexes a long way but hyperextends only ~15 deg, so the large end of
-   each range is flexion), and flexion always moves a fingertip towards the palm.
-   The thumb CMC sits at x = -17.9 mm in the same frame, i.e. also on the palm
-   side. The earlier "+x is the palm normal" reading therefore showed the BACK of
-   the hand, and a correct LEFT hand then read as a right hand (2026-09-21
-   report). Mild perspective is a depth cue only; the metric scale stays uniform,
-   so angles are not distorted. */
-function handProjector() {
-  const cosYaw = Math.cos(handView.yaw), sinYaw = Math.sin(handView.yaw);
-  const cosPitch = Math.cos(handView.pitch), sinPitch = Math.sin(handView.pitch);
-  const scale = Math.min(HAND_VIEW_W, HAND_VIEW_H) * 0.44 / HAND_REF_RADIUS * handView.zoom;
-  const focal = 0.55;
-  const [centerX, centerY, centerZ] = HAND_MODEL_CENTER;
-  return function project(x, y, z) {
-    const viewX = y - centerY, viewY = z - centerZ, viewZ = x - centerX;
-    const x1 = viewX * cosYaw + viewZ * sinYaw, z1 = viewZ * cosYaw - viewX * sinYaw;
-    const y2 = viewY * cosPitch - z1 * sinPitch, z2 = viewY * sinPitch + z1 * cosPitch;
-    const k = focal / Math.max(focal * 0.3, focal + z2);
-    /* Element 3 is this point's px-per-metre (scale x perspective). The cylinder pads need it to
-       tell a foreshortened axis from a short one, and taking it from the projector keeps one
-       geometry in the file instead of a second guess at the same rotation. */
-    return [HAND_VIEW_W / 2 + x1 * k * scale, HAND_VIEW_H / 2 + 20 - y2 * k * scale, z2, k * scale];
-  };
-}
-
-/* ---- camera-frame mode + EMF tactile layer (2026-09-22) ----
-   The viewport below renders wrist_local only. Two additions live here:
-
-   1. a cam0 mode: the same 25 nodes shown in the camera world frame through the backend
-      convention p_cam0 = R_cam0_from_wrist @ p_wrist + t. Positions come from /api/handpose/replay
-      (a recorded session's fitted T_cam<-wrist) or, when no session carries one, from
-      /api/handpose/fixture, which is labelled synthetic. A missing transform stays missing: the
-      viewport says so and draws nothing rather than falling back to the identity.
-   2. an EMF tactile layer: finger_scores (per-finger median positive response over the configured
-      contact sites) colour the finger chains and scale a halo at each tip. These are raw relative
-      counts, not calibrated forces, and every label says so. */
-function handFramePositions(pose) {
-  const liveNames = (pose && pose.names) || [];
-  const livePositions = (pose && pose.positions_local) || null;
-  const liveOk = Array.isArray(livePositions) && livePositions.length === liveNames.length
-    && liveNames.length > 0;
-  if (handView.frame !== 'cam0') {
-    return { names: liveNames, positions: liveOk ? livePositions : null, frame: 'wrist_local',
-             source: 'bridge skeleton_pose', available: liveOk,
-             reason: '等待 25 点骨骼数据（bridge skeleton_pose）' };
-  }
-  const cam0 = handView.cam0;
-  const view = cam0 && cam0.views && cam0.views.cam0;
-  if (!cam0) {
-    return { names: [], positions: null, frame: 'cam0', source: null, available: false,
-             reason: handView.cam0Error || '尚未加载相机系数据' };
-  }
-  if (!view || !view.available) {
-    return { names: [], positions: null, frame: 'cam0', source: cam0.source, available: false,
-             reason: (view && view.reason) || handView.cam0Error || 'cam0 位姿不可用' };
-  }
-  const names = (cam0.views.wrist_local && cam0.views.wrist_local.names) || liveNames;
-  const positions = view.positions_cam0_m;
-  return { names, positions, frame: 'cam0', source: cam0.source,
-           available: Array.isArray(positions), reason: null,
-           wristOrigin: view.wrist_origin_cam0_m, evidence: cam0.evidence, label: cam0.label };
-}
-
-function handTactileScores() {
-  const glove = (state && state.glove) || {};
-  const scores = glove.finger_scores;
-  if (!scores) return null;
-  const rows = {};
-  let max = 0;
-  for (const [chain, site] of Object.entries(HAND_TACTILE_SITE)) {
-    const value = Number(scores[site]);
-    if (!isFinite(value)) continue;
-    rows[chain] = value;
-    if (value > max) max = value;
-  }
-  if (!Object.keys(rows).length) return null;
-  return { rows, max, baseline_ready: !!glove.baseline_ready,
-           site_source: glove.touch_sites_source || null };
-}
-
-/* The glove's raw 23x20 grid on its own. It is a different part of the frame from the EMF finger
-   pose block, so it stays live while that block is dead: measured on the running station
-   2026-09-22, 203/460 cells non-zero with max 17, while valid_mask = 0 and skeleton_pose = None at
-   the same moment. handPressurePads() above needs the 25 node positions on top of this, because it
-   attaches the grid to a pose; this accessor is what the no-pose branch can still use. */
 function handPressureGrid() {
   const grid = (state && state.glove && state.glove.pressure) || null;
   if (!Array.isArray(grid) || grid.length !== HAND_PRESSURE_GRID[0]) return null;
@@ -1716,464 +1413,12 @@ function handPressureGridMax(grid) {
   return maximum;
 }
 
-/* The pose the page draws is only as live as the last skeleton_pose it received. The
-   bridge emits one only when a glove frame reaches it, and the station forwards a frame
-   only when all five EMF finger poses are valid, so a dead EMF block freezes the pose
-   without any error. Comparing the pose's own timestamp with the wall clock is what makes
-   that visible; a frozen pose is otherwise indistinguishable from a still hand. */
-const HAND_POSE_STALE_SEC = 2.0;
-function handPoseAge(pose) {
-  const stamp = pose ? Number(pose.timestamp_sec) : NaN;
-  if (!isFinite(stamp) || stamp <= 0) return { age_sec: null, stale: false };
-  const age = Date.now() / 1000 - stamp;
-  return { age_sec: age, stale: age > HAND_POSE_STALE_SEC };
-}
-
-/* Why the pose is frozen, read from the glove frame itself rather than guessed.
-   Two different faults look identical from the pose alone: the EMF finger block
-   never streaming at all (both sequence counters still 0) and frames arriving with
-   no valid finger. The counters separate them, so both are reported. The station's
-   own status block is quoted as well, because it says 'ready' and reports no error
-   in either case -- nothing there flags the dropped frame, which is what sends the
-   operator looking in the wrong place. */
-function handPoseStallReason() {
-  const glove = (state && state.glove) || {};
-  const emf = glove.emf;
-  if (!emf || !Array.isArray(emf.fingers)) return null;
-  const valid = emf.fingers.filter((f) => f.valid).length;
-  if (valid === emf.fingers.length) return null;
-  const streamSeq = Number(emf.stream_sequence);
-  const frameSeq = Number(emf.frame_sequence);
-  const streamed = streamSeq > 0 || frameSeq > 0;
-  const skeletonError = glove.skeleton_error;
-  return 'EMF 位姿块 valid_mask=' + Number(emf.valid_mask)
-    + '（' + valid + '/' + emf.fingers.length + ' 指有效，stream_sequence=' + streamSeq
-    + '，frame_sequence=' + frameSeq + '）：'
-    + (streamed
-        ? '帧在到达，但没有任何一指有效；'
-        : '两个序列号都还是 0，即该指位姿流从未推进（不是逐帧有效性失败）；')
-    + 'retarget 门控要求五指全部有效，因此帧被丢弃，bridge 不再输出 skeleton_pose。'
-    + '站内状态块不报此故障（retargeting_status=' + (glove.retargeting_status || '未连接')
-    + '，skeleton_error=' + (skeletonError === null || skeletonError === undefined
-        ? 'None' : String(skeletonError)) + '）。';
-}
-
-/* Cool -> warm ramp: one hue would hide which finger is loaded, and the scale bar below the
-   canvas repeats the mapping as a number so colour is never the only carrier. */
 function tactileColor(value, max) {
   const t = max > 0 ? clamp01(value / max) : 0;
   const r = Math.round(64 + 191 * t), g = Math.round(140 - 78 * t), b = Math.round(228 - 186 * t);
   return 'rgb(' + r + ',' + g + ',' + b + ')';
 }
 
-async function loadHandCam0(force) {
-  if (handView.cam0Busy) return;
-  if (handView.cam0 && !force) return;
-  handView.cam0Busy = true;
-  renderHandCamBanner('正在读取会话报告与相机系数据…');
-  try {
-    let replay = null, replayError = null;
-    try { replay = await api('/api/handpose/replay'); } catch (e) { replayError = e.message; }
-    const replayViews = replay && replay.views;
-    if (replayViews && replayViews.available) {
-      handView.cam0 = { source: 'replay', evidence: replay.evidence, label: replay.label,
-                        report_path: replay.report_path, views: replayViews.views,
-                        stereo: replay.stereo, transform_series: replay.transform_series,
-                        registration_source: replay.registration_source, note: null };
-    } else {
-      const fixture = await api('/api/handpose/fixture');
-      handView.cam0 = { source: 'fixture', evidence: fixture.evidence, label: fixture.label,
-                        report_path: replay && replay.report_path, views: fixture.views,
-                        stereo: fixture.stereo,
-                        registration_source: fixture.registration_source,
-                        transform_series: replay && replay.transform_series,
-                        note: (replayViews && replayViews.reason)
-                          || (replay && replay.transform_series && replay.transform_series.reason)
-                          || replayError };
-    }
-    handView.cam0Error = null;
-  } catch (e) {
-    handView.cam0Error = e.message;
-  } finally {
-    handView.cam0Busy = false;
-    renderHandCamBanner();
-    redrawHand();
-  }
-}
-
-function renderHandCamBanner(progress) {
-  const box = $('handCamBanner');
-  const tag = $('handFrameTag');
-  if (tag) tag.textContent = handView.frame === 'cam0' ? 'cam0' : 'wrist_local';
-  if (!box) return;
-  if (handView.frame !== 'cam0') { box.classList.add('hidden'); return; }
-  box.classList.remove('hidden');
-  const cam0 = handView.cam0;
-  const view = cam0 && cam0.views && cam0.views.cam0;
-  const usable = !!(view && view.available);
-  const parts = ['坐标系 <b>cam0</b>：p_cam0 = R_cam0_from_wrist @ p_wrist + t'
-    + '（t 是腕原点在 cam0 中的位置）。'];
-  if (progress) {
-    parts.push(progress);
-  } else if (usable) {
-    if (cam0.source === 'replay') {
-      parts.push('数据来源：<b>会话报告回放</b>（' + (cam0.label || '未命名报告') + '）。');
-    } else {
-      parts.push('数据来源：<b>合成 fixture</b>（只验证 wrist_local → cam0 → 双眼鱼眼投影这条'
-        + '软件链路，不是硬件、标定或精度证据）。');
-      if (cam0.note) parts.push('会话报告未提供 T_cam<-wrist(t)：' + cam0.note);
-    }
-    const origin = (view.wrist_origin_cam0_m || []).map((v) => Number(v).toFixed(3));
-    if (origin.length === 3) parts.push('腕原点 cam0 = ' + origin.join(', ') + ' m。');
-    const px = ((cam0.views.stereo_overlay || {}).cam0_px) || [];
-    const visible = px.filter((p) => p && p[0] != null).length;
-    parts.push('双眼可见节点 ' + visible + '/' + px.length
-      + '（画幅外或相机背后的点记为无效，不做边缘截断）。');
-  } else {
-    parts.push('cam0 位姿<b>不可用</b>：'
-      + ((view && view.reason) || handView.cam0Error || '尚未加载')
-      + '。缺少 T_cam<-wrist 时此处保持缺失，不会用单位矩阵顶替。');
-  }
-  box.innerHTML = parts.join(' ');
-  box.classList.toggle('warn', !usable);
-}
-
-function redrawHand() {
-  safeRender('手部骨骼可视化', () => {
-    drawHandSkeleton(handView.lastPose);
-    renderHandReadout(handView.lastPose);
-  });
-  safeRender('双眼投影检查', () => drawHandStereo());
-}
-
-function bindHandFrameControls() {
-  const select = $('handFrameSelect');
-  if (select) select.addEventListener('change', () => {
-    handView.frame = select.value === 'cam0' ? 'cam0' : 'wrist_local';
-    if (handView.frame === 'cam0' && !handView.cam0 && !handView.cam0Busy) loadHandCam0(false);
-    else { renderHandCamBanner(); redrawHand(); }
-  });
-  const tactile = $('handTactileToggle');
-  if (tactile) {
-    handView.tactile = tactile.checked;
-    tactile.addEventListener('change', () => { handView.tactile = tactile.checked; redrawHand(); });
-  }
-  const pressure = $('handPressureToggle');
-  if (pressure) {
-    handView.pressure = pressure.checked;
-    pressure.addEventListener('change', () => { handView.pressure = pressure.checked; redrawHand(); });
-  }
-  const reload = $('handCamReload');
-  if (reload) reload.addEventListener('click', () => loadHandCam0(true));
-  renderHandCamBanner();
-}
-
-/* Left/right fisheye projection check: where the 25 nodes land in each eye, drawn on the two
-   sensor rectangles. The projection comes from the backend through the device's own
-   kannala_brandt model; a node behind or outside the image plane arrives as null and is counted,
-   never clamped to the border. */
-function drawHandStereo() {
-  const cv = $('handStereoCanvas');
-  if (!cv) return;
-  const ctx = cv.getContext('2d');
-  const W = HAND_STEREO_W, H = HAND_STEREO_H;
-  ctx.setTransform(HAND_STEREO_DPR, 0, 0, HAND_STEREO_DPR, 0, 0);
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = '#0b0e11'; ctx.fillRect(0, 0, W, H);
-  ctx.font = '10px sans-serif';
-  const note = $('handStereoNote');
-  const cam0 = handView.cam0;
-  const overlay = cam0 && cam0.views && cam0.views.stereo_overlay;
-  const names = (cam0 && cam0.views && cam0.views.wrist_local
-    && cam0.views.wrist_local.names) || [];
-  const stereo = (cam0 && cam0.stereo) || null;
-  if (!overlay || !overlay.available || !stereo || !names.length) {
-    ctx.fillStyle = '#93a3b0';
-    ctx.fillText('双眼投影不可用：'
-      + ((overlay && overlay.reason) || handView.cam0Error || '尚未加载相机系数据'), 10, 20);
-    if (note) note.textContent = '投影需要 T_cam<-wrist 与设备上报的鱼眼内参同时存在；缺失时不做近似。';
-    return;
-  }
-  const gap = 12;
-  const boxW = (W - gap * 3) / 2;
-  const panels = [['cam0（左眼）', 'cam0_px', stereo.camera0],
-                  ['cam1（右眼）', 'cam1_px', stereo.camera1]];
-  const counts = [];
-  panels.forEach((panel, index) => {
-    const [title, key, camera] = panel;
-    const x0 = gap + index * (boxW + gap), y0 = 22;
-    const width = Number(camera.width) || 1920, height = Number(camera.height) || 1080;
-    const boxH = Math.min(H - y0 - 8, boxW * (height / width));
-    ctx.strokeStyle = '#25303a'; ctx.lineWidth = 1;
-    ctx.strokeRect(x0, y0, boxW, boxH);
-    ctx.fillStyle = '#6c7b88';
-    ctx.fillText(title + ' · ' + width + '×' + height + ' · fx ' + Number(camera.fx).toFixed(1)
-      + ' · ' + (camera.distortion_model || '—'), x0, y0 - 6);
-    const pixels = overlay[key] || [];
-    let inside = 0, outside = 0;
-    pixels.forEach((point, i) => {
-      const name = names[i] || '';
-      if (!point || point[0] == null || point[1] == null) { outside += 1; return; }
-      if (point[0] < 0 || point[0] > width || point[1] < 0 || point[1] > height) {
-        outside += 1; return;
-      }
-      inside += 1;
-      const finger = HAND_NODE_FINGER[name] || 'wrist';
-      ctx.fillStyle = HAND_COLORS[finger] || '#93a3b0';
-      ctx.beginPath();
-      ctx.arc(x0 + point[0] / width * boxW, y0 + point[1] / height * boxH,
-        name === 'wrist' ? 3.6 : 2.2, 0, Math.PI * 2);
-      ctx.fill();
-      if (name === 'wrist') { ctx.strokeStyle = '#e7edf2'; ctx.lineWidth = 1.2; ctx.stroke(); }
-    });
-    counts.push(title.slice(0, 4) + ' 画幅内 ' + inside + ' · 画幅外/无效 ' + outside);
-  });
-  if (note) {
-    note.textContent = counts.join(' ｜ ')
-      + '（设备上报 kannala_brandt 鱼眼投影；相机背后的点记为无效，不截断到边缘）'
-      + (cam0 && cam0.source === 'fixture'
-        ? ' · 当前为合成 fixture：手形是合成替身，节点像素不对应你的手' : '');
-  }
-}
-
-function drawHandSkeleton(pose) {
-  const cv = $('handSkeletonCanvas');
-  if (!cv) return;
-  handView.lastPose = pose;
-  const ctx = cv.getContext('2d');
-  const W = HAND_VIEW_W, H = HAND_VIEW_H;
-  ctx.setTransform(HAND_VIEW_DPR, 0, 0, HAND_VIEW_DPR, 0, 0);
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = '#0b0e11'; ctx.fillRect(0, 0, W, H);
-  ctx.font = '11px sans-serif';
-
-  const frame = handFramePositions(pose);
-  const names = frame.names;
-  const positions = frame.positions;
-  const tactile = handView.tactile ? handTactileScores() : null;
-  const count = Array.isArray(names) ? names.length : 0;
-  if (!frame.available || !count || !Array.isArray(positions) || positions.length !== count) {
-    ctx.fillStyle = '#93a3b0';
-    ctx.fillText(frame.frame === 'cam0' ? 'cam0 相机世界系位姿不可用'
-      : '等待 25 点骨骼数据（bridge skeleton_pose）', 12, 22);
-    ctx.fillStyle = '#6c7b88';
-    if (frame.frame === 'cam0') {
-      ctx.fillText(frame.reason || '缺少 T_cam<-wrist：缺失就是缺失，不用单位矩阵顶替。', 12, 40);
-      ctx.fillText('相机系位姿需要一个已拟合的 T_cam<-wrist(t)：'
-        + '会话报告的 OpenXR 半程，或 AprilTag 标定。', 12, 56);
-    } else {
-      ctx.fillText(lastCalibPhase === 'reused'
-        ? '官方输出已启用（使用上次标定成果，未重新采集）：等待第一帧有效手套数据。'
-        : lastCalibPhase === 'complete'
-          ? '官方输出已启用（本次已重新采集）：等待第一帧有效手套数据。'
-          : lastCalibPhase === 'absent'
-            ? '尚无标定记录：请点击「开始 / 重新 external 标定」完成一次标定。'
-            : '需要 skeleton_api=true 且完成 glove.left → hand.openxr_hand.left 标定。', 12, 40);
-    }
-    /* "No pose at all" and "frozen pose" are the same fault seen at different times: the EMF
-       gate drops every frame before the bridge can emit one. Saying so here is what keeps this
-       branch from reading as a page that is merely still waiting. */
-    const stallReason = handPoseStallReason();
-    if (stallReason) {
-      ctx.fillStyle = '#ffb74d';
-      ctx.fillText('⚠ 位姿停更原因（不是仍在等待）：', 12, frame.frame === 'cam0' ? 72 : 58);
-      ctx.fillStyle = '#6c7b88';
-      ctx.fillText(stallReason, 12, frame.frame === 'cam0' ? 86 : 72);
-    }
-    /* The pressure grid comes from a different part of the frame than the EMF pose block, so it can
-       be updating right here while this branch is taken. Saying so in words keeps that split visible
-       without drawing a flat grid in the viewport whose whole point is the 3D pose: the pad layer
-       needs node positions and there are none, so this branch states the load it cannot draw. */
-    const rawGrid = handView.pressure ? handPressureGrid() : null;
-    if (rawGrid) {
-      const residual = handPressureBaseline() ? handPressureResidualGrid() : null;
-      ctx.fillStyle = '#6c7b88';
-      ctx.fillText('压感：23×20 网格仍在更新（原始最大 ' + handPressureGridMax(rawGrid)
-        + (residual ? ' · 减静置基线后最大 ' + handPressureGridMax(residual) : ' · 未采集静置基线')
-        + '），但无位姿节点可贴 → 3D 圆垫图层画不出。', 12,
-      frame.frame === 'cam0' ? 104 : 90);
-    }
-    return;
-  }
-
-  const index = new Map(names.map((name, i) => [name, i]));
-  const project = handProjector();
-  const projected = positions.map(p => project(Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 0));
-  const at = (name) => { const i = index.get(name); return i == null ? null : projected[i]; };
-  const wrist = at('wrist');
-  /* Far-to-near once: the bone pass, the pressure layer and the node pass all need the same
-     ordering, and drawing all three in that one order is what makes them read as one scene. */
-  const nodes = names.map((name, i) => ({ name, p: projected[i], finger: HAND_NODE_FINGER[name] || 'wrist' }))
-    .sort((a, b) => b.p[2] - a.p[2]);
-
-  // Metric reference: polar grid in the wrist plane (model z = 0), 5/10/15 cm.
-  ctx.strokeStyle = '#1b2733'; ctx.lineWidth = 1;
-  for (const radius of [0.05, 0.10, 0.15]) {
-    ctx.beginPath();
-    for (let step = 0; step <= 48; step++) {
-      const angle = step / 48 * Math.PI * 2;
-      const q = project(Math.cos(angle) * radius, Math.sin(angle) * radius, 0);
-      step ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]);
-    }
-    ctx.stroke();
-  }
-  if (wrist) {
-    ctx.strokeStyle = '#16202a';
-    for (let spoke = 0; spoke < 8; spoke++) {
-      const angle = spoke / 8 * Math.PI * 2;
-      const q = project(Math.cos(angle) * 0.15, Math.sin(angle) * 0.15, 0);
-      ctx.beginPath(); ctx.moveTo(wrist[0], wrist[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
-    }
-  }
-
-  // Farther bones first, so nearer ones overlay them and the pose reads in 3D.
-  const depthAlpha = (depth) => 0.95 - 0.4 * clamp01((depth + 0.05) / 0.10);
-  const bones = HAND_BONES.map(([from, to, finger]) => {
-    const pa = at(from), pb = at(to);
-    return pa && pb ? { finger, pa, pb, depth: (pa[2] + pb[2]) / 2 } : null;
-  }).filter(Boolean).sort((a, b) => b.depth - a.depth);
-  ctx.lineCap = 'round'; ctx.lineWidth = 2.6;
-  for (const bone of bones) {
-    ctx.globalAlpha = depthAlpha(bone.depth);
-    ctx.strokeStyle = HAND_COLORS[bone.finger] || '#93a3b0';
-    ctx.beginPath(); ctx.moveTo(bone.pa[0], bone.pa[1]); ctx.lineTo(bone.pb[0], bone.pb[1]); ctx.stroke();
-  }
-
-  // EMF tactile layer: a loaded finger is redrawn over its own wireframe, thicker with the
-  // response, and a halo plus the number at its tip carries the same value. The base wireframe
-  // stays visible underneath so the layer never hides which finger is which.
-  if (tactile) {
-    const span = Math.max(1, tactile.max);
-    for (const bone of bones) {
-      const value = tactile.rows[bone.finger];
-      if (value == null || value <= 0) continue;
-      ctx.globalAlpha = 0.88;
-      ctx.strokeStyle = tactileColor(value, span);
-      ctx.lineWidth = 2.6 + 3.6 * clamp01(value / span);
-      ctx.beginPath(); ctx.moveTo(bone.pa[0], bone.pa[1]); ctx.lineTo(bone.pb[0], bone.pb[1]); ctx.stroke();
-    }
-    ctx.lineWidth = 1.6; ctx.font = '10px sans-serif';
-    for (const [finger, tip] of HAND_TIPS) {
-      const value = tactile.rows[finger];
-      const point = at(tip);
-      if (value == null || !point) continue;
-      const t = clamp01(value / span);
-      ctx.globalAlpha = 0.92;
-      ctx.strokeStyle = tactileColor(value, span);
-      ctx.beginPath(); ctx.arc(point[0], point[1], 5 + 10 * t, 0, Math.PI * 2); ctx.stroke();
-      ctx.globalAlpha = 0.8;
-      ctx.fillStyle = tactileColor(value, span);
-      ctx.textAlign = 'center';
-      ctx.fillText(Math.round(value), point[0], point[1] - 9 - 10 * t);
-      ctx.textAlign = 'left';
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  /* EMF pressure layer: the glove's own 23x20 grid, attached to the pose by the taxel mapping above
-     and drawn as pads in this same projection, so the load sits on the hand instead of in a flat
-     inset. Drawn before the node circles so a loaded node still reads as a node. */
-  const baseline = handPressureBaseline();
-  const pressure = handView.pressure
-    ? handPressurePads(names, positions, pose && pose.hand_side, {baseline, rawCounts: !baseline})
-    : null;
-  if (pressure) drawPressurePadLayer(ctx, pressure, { project });
-
-  ctx.font = '10px sans-serif';
-  for (const node of nodes) {
-    const color = HAND_COLORS[node.finger] || '#93a3b0';
-    const isWrist = node.name === 'wrist';
-    const isTip = HAND_TIP_NAMES.has(node.name);
-    ctx.globalAlpha = depthAlpha(node.p[2]);
-    ctx.beginPath();
-    ctx.arc(node.p[0], node.p[1], isWrist ? 5.2 : (isTip ? 4.1 : 3.1), 0, Math.PI * 2);
-    ctx.fillStyle = color; ctx.fill();
-    if (isWrist || isTip) {
-      ctx.lineWidth = 1.3; ctx.strokeStyle = isWrist ? '#e7edf2' : color; ctx.stroke();
-      const right = node.p[0] < W / 2;
-      ctx.fillStyle = '#93a3b0';
-      ctx.textAlign = right ? 'left' : 'right';
-      ctx.fillText(isWrist ? '腕 0,0,0' : HAND_FINGER_ZH[node.finger] + '尖',
-        node.p[0] + (right ? 9 : -9), node.p[1] + 3);
-      ctx.textAlign = 'left';
-    }
-  }
-  ctx.globalAlpha = 1;
-
-  // Wrist frame triad: the three real model axes, 5 cm each.
-  if (wrist) {
-    ctx.lineWidth = 1.6; ctx.font = '10px sans-serif';
-    for (const [ax, ay, az, color, label] of [
-      [0.05, 0, 0, '#ef5350', '+x'], [0, 0.05, 0, '#66bb6a', '+y'], [0, 0, 0.05, '#4fc3f7', '+z']]) {
-      const q = project(ax, ay, az);
-      ctx.globalAlpha = 0.7; ctx.strokeStyle = color;
-      ctx.beginPath(); ctx.moveTo(wrist[0], wrist[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
-      ctx.fillStyle = color; ctx.fillText(label, q[0] + 3, q[1] - 2);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  const side = pose && pose.hand_side === 'left' ? '左'
-    : (pose && pose.hand_side === 'right' ? '右' : ((pose && pose.hand_side) || '—'));
-  const stamp = pose ? (Number(pose.timestamp_sec) || 0).toFixed(2) + ' s' : '—';
-  const age = handPoseAge(pose);
-  ctx.fillStyle = '#93a3b0';
-  ctx.fillText('25 点骨骼 · ' + frame.frame + ' · 单位 m · ' + side + '手 · t=' + stamp
-    + (frame.source ? ' · 来源 ' + frame.source : ''), 10, 16);
-  /* A frozen pose and a still hand look identical in the drawing, so the age is printed and
-     the cause is named whenever the pose is older than the poll can explain. */
-  if (age.stale) {
-    ctx.fillStyle = '#ffb74d';
-    ctx.fillText('⚠ 位姿已冻结 ' + age.age_sec.toFixed(1) + ' s：画面是上一次 bridge 输出，不是当前手形。', 10, 30);
-    const stall = handPoseStallReason();
-    if (stall) { ctx.fillStyle = '#6c7b88'; ctx.fillText(stall, 10, 44); }
-  }
-  if (frame.frame === 'cam0') {
-    ctx.fillStyle = '#6c7b88';
-    ctx.fillText('三色轴线 = cam0 坐标轴画在腕原点处 · 相机原点即 (0, 0, 0) · 腕原点 '
-      + (frame.wristOrigin || []).map((v) => Number(v).toFixed(3)).join(', ') + ' m', 10, age.stale ? 58 : 30);
-  }
-  /* A synthetic stand-in must never be read as the operator's own hand. The banner above the canvas
-     says where the data came from, but the drawing is what the eye reads, so the canvas says it too,
-     including that the EMF layers drawn on it carry live numbers on a synthetic shape. Kept to short
-     lines: the canvas does not wrap text. */
-  if (frame.frame === 'cam0' && frame.source === 'fixture') {
-    const y0 = age.stale ? 72 : 44;
-    ctx.fillStyle = '#ffb74d';
-    ctx.fillText('⚠ 合成手形（非实时手）：cam0 位姿来自 fixture，不是你的手。', 10, y0);
-    ctx.fillStyle = '#6c7b88';
-    ctx.fillText('EMF 数值实时，但贴在该合成手形上：位置不对应真实手。', 10, y0 + 14);
-    ctx.fillText('真实 cam0 位姿需要已拟合的 T_cam<-wrist（AprilTag 标定或 OpenXR 骨骼会话）。', 10, y0 + 28);
-  }
-  ctx.fillStyle = '#6c7b88';
-  if (handView.pressure) {
-    /* Three short lines instead of one long one: the canvas does not wrap text, so a long caption is
-       silently clipped at the right edge. The counts, the threshold and what the threshold dropped
-       are stated here and in full in the read-out. The threshold is applied to the *residual* (raw
-       minus the saved rest baseline), so the caption names which of the two it is showing. */
-    ctx.fillText(pressure
-      ? (pressure.rawCounts
-        ? '原始压感计数（含静置底噪）· 峰值 ' + pressure.raw_max + ' · ' + pressure.drawn + ' 个显示点'
-        : '压感圆垫（相对静置基线的计数增量）· 阈值 ≥' + pressure.threshold
-          + ' · ' + pressure.drawn + ' 个显示点')
-      : '压感图层：等待 23×20 原始压感网格。', 10, H - 52);
-    ctx.fillText('指条行 ' + HAND_PRESSURE_STRIP_ROWS[0] + '–' + HAND_PRESSURE_STRIP_ROWS[1]
-      + '（6 行 × 4 列）→ 各指自身骨段，行 ' + HAND_PRESSURE_STRIP_ROWS[0] + ' = 指根；掌区行 '
-      + HAND_PRESSURE_PALM_ROWS[0] + '–' + HAND_PRESSURE_PALM_ROWS[1] + ' → '
-      + HAND_PRESSURE_PALM_BANDS.rows + '×' + HAND_PRESSURE_PALM_BANDS.cols + ' 显示格', 10, H - 38);
-    ctx.fillText('taxel 米制坐标厂商未文档化，铺开是显示约定；半径 '
-      + (HAND_PRESSURE_PAD_RADIUS_M.finger[0] * 1000) + '–'
-      + (HAND_PRESSURE_PAD_RADIUS_M.palm[1] * 1000) + ' mm 随计数并受 taxel 间距封顶。', 10, H - 24);
-  }
-  ctx.fillText('腕平面刻度 5/10/15 cm · yaw ' + (handView.yaw * 180 / Math.PI).toFixed(0) +
-    '° pitch ' + (handView.pitch * 180 / Math.PI).toFixed(0) + '° · ' + handView.zoom.toFixed(2) + '×', 10, H - 10);
-  drawTactileScale(ctx, W, H, tactile, pressure);
-}
-
-/* One pad: a cylinder between two projected end centres, with its cap ellipse squashed by the axis's
-   own foreshortening. The projector reports each point's px-per-metre, so sin(theta) = projected
-   length / (true length x px-per-metre) is read straight off it: the cap closes to an edge when the
-   cylinder points at the camera and opens to a full circle when it points away. */
 function drawPressureCylinder(ctx, a, b, lengthM, radiusPx, color, alpha) {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const lengthPx = Math.hypot(dx, dy);
@@ -2246,223 +1491,6 @@ function drawPressurePadLayer(ctx, field, geometry) {
     ctx.fillText(String(Math.round(pad.value)), centre[0] + 6, centre[1] - 6);
   }
   ctx.restore();
-}
-
-/* Colour scale for the tactile layers, with the numbers spelled out so the colour is not the only
-   carrier of the value. The pressure scale is a *residual* scale (raw counts minus the saved rest
-   baseline), so its label names the baseline; without a baseline the pressure layer draws nothing
-   and the scale says that instead of scaling raw counts that include the resting offset. */
-function drawTactileScale(ctx, W, H, tactile, pressure) {
-  /* Raised to H - 86 to leave the three pressure caption lines below it, so no line is clipped at
-     the canvas edge. */
-  const x = 12, y = H - 86, width = 170, height = 10;
-  ctx.save();
-  ctx.font = '10px sans-serif';
-  const scale = pressure ? {max: pressure.max, label: pressure.rawCounts
-    ? '触觉点 · 原始计数（含静置底噪）'
-    : '触觉点 · 相对静置基线的计数增量'}
-    : (tactile ? {max: tactile.max, label: 'EMF 触感 · 相对静置基线的计数增量'} : null);
-  if (!scale || scale.max == null) {
-    ctx.fillStyle = '#6c7b88';
-    ctx.fillText(scale ? scale.label
-      : (handView.tactile || handView.pressure
-        ? 'EMF 触感 / 压感图层：等待 finger_scores 或 23×20 压感网格'
-        : 'EMF 触感与压感图层已关闭'), x, y);
-    ctx.restore();
-    return;
-  }
-  ctx.fillStyle = '#6c7b88';
-  ctx.fillText(scale.label, x, y - 4);
-  const span = Math.max(1, scale.max);
-  for (let i = 0; i < width; i++) {
-    ctx.fillStyle = tactileColor(span * i / width, span);
-    ctx.fillRect(x + i, y, 1, height);
-  }
-  ctx.strokeStyle = '#25303a'; ctx.lineWidth = 1;
-  ctx.strokeRect(x, y, width, height);
-  ctx.fillStyle = '#93a3b0';
-  ctx.fillText('0', x, y + height + 11);
-  ctx.textAlign = 'right';
-  ctx.fillText(String(Math.round(scale.max)), x + width, y + height + 11);
-  ctx.textAlign = 'left';
-  ctx.restore();
-}
-
-/* Legend and numeric read-out for the skeleton viewport. Everything shown here
-   is derived from the received skeleton_pose only. */
-function buildHandLegend() {
-  const box = $('handLegend');
-  if (!box || handView.legendBuilt) return;
-  box.replaceChildren();
-  for (const key of ['wrist', 'thumb', 'index', 'middle', 'ring', 'little']) {
-    const row = document.createElement('div');
-    const swatch = document.createElement('span');
-    swatch.className = 'swatch'; swatch.style.background = HAND_COLORS[key];
-    const text = document.createElement('span');
-    text.textContent = HAND_FINGER_ZH[key];
-    row.append(swatch, text);
-    box.append(row);
-  }
-  handView.legendBuilt = true;
-}
-
-function renderHandReadout(pose) {
-  const el = $('handReadout');
-  if (!el) return;
-  const frame = handFramePositions(pose);
-  const cam0 = handView.cam0;
-  const names = frame.names, positions = frame.positions;
-  const count = Array.isArray(names) ? names.length : 0;
-  if (!frame.available || !count || !Array.isArray(positions) || positions.length !== count) {
-    /* The never-arrived case needs the same explanation as the frozen one: on its own this
-       text is indistinguishable from a page that is simply still waiting. */
-    const stallReason = handPoseStallReason();
-    el.textContent = (frame.frame === 'cam0'
-      ? '相机世界系（cam0）位姿不可用：' + (frame.reason || '缺少 T_cam<-wrist')
-      : '等待 25 点骨骼数据（bridge skeleton_pose）。')
-      + (stallReason ? ' 位姿停更原因（不是仍在等待）：' + stallReason : '');
-    /* The grid is a different field from the EMF pose block and can be live with no pose at all, so
-       the read-out names why the 3D layer is missing instead of leaving the load unexplained. */
-    if (handView.pressure && handPressureGrid()) {
-      el.textContent += ' 压感：23×20 网格仍在更新，但无位姿节点可贴 → 3D 圆垫图层不可用。';
-    }
-    return;
-  }
-  const index = new Map(names.map((name, i) => [name, i]));
-  const span = (a, b) => {
-    const ia = index.get(a), ib = index.get(b);
-    if (ia == null || ib == null) return null;
-    const pa = positions[ia], pb = positions[ib];
-    return Math.hypot(pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]);
-  };
-  const mm = (v) => v == null ? '—' : (v * 1000).toFixed(1) + ' mm';
-  const tips = HAND_TIPS.map(([finger, tip]) => {
-    const i = index.get(tip);
-    const z = i == null ? null : Number(positions[i][2]);
-    return HAND_FINGER_ZH[finger] + ' ' + (z == null || !isFinite(z) ? '—' : (z * 1000).toFixed(0));
-  }).join(' · ');
-  const quat = (pose && pose.orientations_local_xyzw || [])[0];
-  const lines = [];
-  lines.push('<div>坐标系 <b>' + frame.frame + '</b> · 节点 <b>' + count + '/' + count
-    + '</b> · 来源 ' + (frame.source || '—') + '</div>');
-  lines.push('<div>腕→中指根 <b>' + mm(span('wrist', 'middle_metacarpal')) + '</b> · 腕→中指尖 <b>'
-    + mm(span('wrist', 'middle_tip')) + '</b> · 拇指尖↔小指尖 <b>'
-    + mm(span('thumb_tip', 'little_tip')) + '</b></div>');
-  lines.push('<div>指尖 z（' + (frame.frame === 'cam0' ? 'cam0 深度方向' : '沿手指轴')
-    + '，mm）：' + tips + '</div>');
-  if (frame.frame === 'cam0') {
-    const origin = (frame.wristOrigin || []).map((v) => Number(v).toFixed(3));
-    lines.push('<div>腕原点 cam0 = <b>'
-      + (origin.length === 3 ? origin.join(', ') + ' m' : '—')
-      + '</b> · 相机原点 (0, 0, 0)</div>');
-    lines.push('<div>位姿来源：'
-      + (frame.source === 'replay' ? '会话报告回放的 T_cam<-wrist(t)' : '合成 fixture（非硬件证据，手形是合成替身、不是你的手）')
-      + '；缺失时保持缺失，不用单位矩阵顶替。</div>');
-    if (cam0 && cam0.registration_source) {
-      lines.push('<div>配准来源 registration_source = <b>' + cam0.registration_source
-        + '</b>（切换来源必须显示，不静默）</div>');
-    }
-  } else {
-    lines.push('<div>腕部四元数 xyzw：'
-      + (quat && quat.length === 4 ? quat.map((v) => Number(v).toFixed(3)).join(' / ') : '—')
-      + '</div>');
-  }
-  /* Freshness and the reason a pose stopped arriving: without these the card shows a frozen
-     frame that is indistinguishable from a still hand. */
-  const age = handPoseAge(pose);
-  if (age.age_sec != null) {
-    lines.push('<div>位姿新鲜度：<b>' + age.age_sec.toFixed(1) + ' s</b> 前'
-      + (age.stale ? ' — <b>已冻结</b>，画面不是当前手形' : '（实时）') + '</div>');
-  }
-  const stall = handPoseStallReason();
-  if (stall) lines.push('<div>位姿停更原因：' + stall + '</div>');
-  const baseline = handPressureBaseline();
-  const pressure = handView.pressure
-    ? handPressurePads(names, positions, pose && pose.hand_side, {baseline, rawCounts: !baseline})
-    : null;
-  if (pressure?.rawCounts) {
-    lines.push('<div>触觉点显示原始计数（含静置底噪）。原始峰值 <b>'
-      + Math.round(pressure.raw_max) + '</b> · ' + pressure.drawn + ' 个显示点'
-      + ' · 未采集静置基线</div>');
-  } else if (pressure) {
-    const top = pressure.top;
-    lines.push('<div>压感 3D 圆垫图层（相对静置基线的增量，原始计数，非力值）：静置基线最大 '
-      + Math.round(pressure.baseline_max) + ' · 本帧原始最大 ' + Math.round(pressure.raw_max)
-      + ' · 残差最大 ' + Math.round(pressure.max) + '</div>');
-    lines.push('<div>阈值 ≥' + pressure.threshold
-      + '（= max(' + HAND_PRESSURE_RESIDUAL_MIN_COUNT + ', '
-      + Math.round(HAND_PRESSURE_PAD_MIN_FRACTION * 100) + '% × 残差最大 '
-      + Math.round(pressure.max) + ')）· 画出 <b>' + pressure.drawn + '</b> 个圆垫'
-      + '（指条 ' + (pressure.drawn - pressure.palmPads) + ' / 掌区 ' + pressure.palmPads + '）</div>');
-    if (top) {
-      const where = top.region === 'palm'
-        ? '掌区行 ' + top.band.rows[0] + '–' + top.band.rows[1] + ' 列 ' + top.band.cols[0]
-          + '–' + top.band.cols[1] + '（4×5 显示格）'
-        : (HAND_FINGER_ZH[top.finger] || top.finger) + ' · 指条行 ' + top.row + ' 列 ' + top.column;
-      lines.push('<div>最高圆垫：' + where + ' = <b>' + Math.round(top.value) + '</b>'
-        + (top.site ? ' · 位点 ' + top.site.id + '（role=' + top.site.role + '）'
-                    : ' · 不在 2026-09-17 探针位点内') + '</div>');
-    } else {
-      lines.push('<div>无圆垫：没有任何 taxel 的残差达到阈值（残差最大 '
-        + Math.round(pressure.max) + '）。</div>');
-    }
-    const perFinger = Object.entries(pressure.fingerCounts).sort((a, b) => b[1] - a[1])
-      .map(([finger, count]) => (HAND_FINGER_ZH[finger] || finger) + ' ' + count);
-    lines.push('<div>每指圆垫：' + (perFinger.length ? perFinger.join(' · ') : '无')
-      + ' · 掌区 ' + pressure.palmPads + '（本帧掌区残差最大 ' + Math.round(pressure.palmMax) + '）</div>');
-    lines.push('<div>阈值以下未画 ' + (pressure.cells - pressure.above) + '/' + pressure.cells
-      + ' 格 · 超上限 ' + HAND_PRESSURE_PAD_MAX + ' 未画 ' + pressure.suppressed + ' 个'
-      + (pressure.unplaceable ? ' · 缺位姿几何未画 ' + pressure.unplaceable + ' 个' : '')
-      + ' · 标数字 ' + pressure.labelled + ' 个</div>');
-  }
-  const tactile = handView.tactile ? handTactileScores() : null;
-  if (tactile) {
-    const rows = Object.entries(tactile.rows).sort((a, b) => b[1] - a[1]);
-    lines.push('<div>EMF 触感（原始计数，非力值）：'
-      + rows.map(([finger, value]) => '<b>' + (HAND_FINGER_ZH[finger] || finger) + '</b> '
-        + Number(value).toFixed(1)).join(' · ') + '</div>');
-    lines.push('<div>触感来源：contact_sites 位点中位正增量'
-      + (tactile.site_source ? '（' + tactile.site_source + '）' : '')
-      + (tactile.baseline_ready ? '' : ' · 基线未就绪') + '</div>');
-  } else if (handView.tactile) {
-    lines.push('<div>EMF 触感图层：等待 finger_scores（需先保存基线）。</div>');
-  }
-  el.innerHTML = lines.join('');
-}
-
-/* Orbit / zoom / reset. Redraws from the cached last frame so the view responds
-   immediately even between the 50 ms data polls. */
-function bindHandView() {
-  const cv = $('handSkeletonCanvas');
-  if (!cv) return;
-  buildHandLegend();
-  bindHandFrameControls();
-  const redraw = () => redrawHand();
-  cv.addEventListener('pointerdown', (e) => {
-    handView.drag = true; handView.lastX = e.clientX; handView.lastY = e.clientY;
-    cv.classList.add('dragging');
-    try { cv.setPointerCapture(e.pointerId); } catch (err) { /* capture is optional */ }
-  });
-  cv.addEventListener('pointermove', (e) => {
-    if (!handView.drag) return;
-    handView.yaw += (e.clientX - handView.lastX) * 0.012;
-    handView.pitch = Math.max(-1.45, Math.min(1.45, handView.pitch + (e.clientY - handView.lastY) * 0.012));
-    handView.lastX = e.clientX; handView.lastY = e.clientY;
-    redraw();
-  });
-  const release = () => { handView.drag = false; cv.classList.remove('dragging'); };
-  cv.addEventListener('pointerup', release);
-  cv.addEventListener('pointercancel', release);
-  cv.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    handView.zoom = Math.max(0.4, Math.min(3.5, handView.zoom * (e.deltaY < 0 ? 1.12 : 0.89)));
-    redraw();
-  }, { passive: false });
-  cv.addEventListener('dblclick', () => {
-    handView.yaw = HAND_VIEW_HOME.yaw; handView.pitch = HAND_VIEW_HOME.pitch; handView.zoom = 1;
-    redraw();
-  });
-  redraw();
 }
 
 /* ---- job panel ---- */
@@ -2977,8 +2005,8 @@ function renderSessionTable() {
       : session.processed
       ? [['intake','导入与复核'], ['quality','整理详情'], ['review','选段与交接']]
       : playableRecording(session)
-      ? [['intake','导入与复核'], ['quality','去 03 整理'], ['review','回放与曲线']]
-      : [['intake','导入与复核'], ['quality','去 03 整理']];
+      ? [['intake','导入与复核'], ['quality','质量检查'], ['review','回放与曲线']]
+      : [['intake','导入与复核'], ['quality','质量检查']];
     if (!session.readonly || session.origin === 'touchscale_rgbd') views.push(['delete','删除']);
     for (const [view, label] of views) {
       const button = document.createElement('button');
@@ -3145,7 +2173,6 @@ async function refreshIntakeStatus() {
   }
 }
 async function openIntake(id) {
-  setLiveView(false);
   await chooseSession(id, 'intake');
 }
 async function openSessionReview(id, name = null) {
@@ -5382,9 +4409,9 @@ $('wristArchiveProfiles').addEventListener('click', async event => {
   if (event.target.closest('[data-wrist-toggle-hidden]')) { wristShowHidden = !wristShowHidden; renderWristArchive(); return; }
   const edit = event.target.closest('[data-wrist-edit]');
   if (edit) {
-    await showCaptureTab('directory');
-    setLiveView(true);
-    $('recordingTools').open = $('liveWristPanel').open = true;
+    await showCaptureTab('calib');
+    document.querySelector('[data-calib-view="calibWrist"]').click();
+    $('liveWristPanel').open = true;
     window.recordingWrist?.openProfile(edit.dataset.wristEdit);
     $('liveWristPanel').scrollIntoView({block:'nearest'});
     return;
@@ -5490,7 +4517,6 @@ $('reviewOpenWorkflow').onclick = () => {
   }, location.origin);
 };
 
-let liveQrVisible = true;
 let liveQrRecording = false;
 let liveQrRecordingRevision = 0;
 let liveQrClock;
@@ -5503,7 +4529,7 @@ function setLiveQrRecording(recording) {
 function updateLiveQr() {
   const dialog = $('liveQrDialog');
   const live = !$('directory').hidden && !$('live').hidden;
-  const available = liveQrVisible && liveQrRecording === true;
+  const available = $('liveQrPanel').open && liveQrRecording === true;
   const active = live && available && !document.hidden;
   const display = $('liveQrCode');
   const status = $('liveQrStatus');
@@ -5518,13 +4544,10 @@ function updateLiveQr() {
     status.textContent = liveQrRecording === null ? '录制状态未连接，二维码已暂停' : '未录制，二维码已暂停';
   }
 }
-$('toggleLiveQr').onclick = () => {
-  liveQrVisible = !liveQrVisible;
-  $('liveQrBody').hidden = !liveQrVisible;
-  $('toggleLiveQr').textContent = liveQrVisible ? '收起' : '显示二维码';
-  $('toggleLiveQr').setAttribute('aria-expanded', String(liveQrVisible));
+$('liveQrPanel').addEventListener('toggle', () => {
+  $('liveOpenQr').setAttribute('aria-expanded', String($('liveQrPanel').open));
   updateLiveQr();
-};
+});
 $('enlargeLiveQr').onclick = () => {
   $('liveQrDialogBody').append($('liveQrDisplay'));
   $('liveQrDialog').showModal();
@@ -5534,7 +4557,6 @@ document.addEventListener('visibilitychange', updateLiveQr);
 
 $('calibOpenLive').onclick = async () => {
   await showCaptureTab('directory');
-  setLiveView(true);
   $('liveTitle').focus();
 };
 
@@ -5543,7 +4565,9 @@ $('wristLegacyTools').addEventListener('toggle', () => {
   if ($('wristLegacyTools').open) loadMarkerLayout();
 });
 function refreshCalibrationView() {
+  window.recordingWrist?.refresh();
   const advanced = $('calib').querySelector('[data-calib-view="calibAdvanced"]');
+  if (!$('calib').hidden && advanced.getAttribute('aria-pressed') !== 'true') refreshLiveSources();
   if (!$('calib').hidden && advanced.getAttribute('aria-pressed') === 'true') {
     loadWristArchive();
     if ($('wristLegacyTools').open) loadMarkerLayout();
@@ -5558,10 +4582,6 @@ for (const button of calibrationViews) {
     refreshCalibrationView();
   };
 }
-$('firstCaptureCalibration').addEventListener('click', () => {
-  $('tabCalib').click();
-  document.querySelector('[data-calib-view="calibDevices"]').click();
-});
 $('calibSyncSession').addEventListener('change', event => {
   chooseSession(event.target.value, 'intake').catch(error => toast(error.message));
 });
@@ -5574,47 +4594,31 @@ function livePreviewVisible() {
   return !$('live').hidden && !$('directory').hidden && !document.hidden;
 }
 
-function setLiveView(enabled) {
-  $('live').hidden = !enabled;
-  $('live').classList.toggle('active', enabled);
-  $('captureLive').setAttribute('aria-expanded', String(enabled));
-  $('directoryHeading').hidden = enabled;
-  $('directoryList').hidden = enabled;
-  $('recordingOptions').hidden = enabled;
-
-  if (enabled) {
-    refreshLiveSources();
-    pollMeta();
-    pollTouch();
-    window.recordingWorld?.refresh();
-  } else {
-    disconnectLivePreviews();
-    window.recordingWorld?.refresh();
-    loadImports();
-  }
-  window.recordingWrist?.refresh();
-  updateLiveQr();
-}
-$('captureLive').onclick = () => {
-  setLiveView(true);
-  $('liveTitle').focus();
-};
 $('liveOpenQr').onclick = () => {
   const panel = $('liveQrPanel');
-  $('recordingTools').open = true;
   panel.open = true;
   panel.scrollIntoView({block:'nearest', behavior:'smooth'});
-  $('toggleLiveQr').focus({preventScroll:true});
+  panel.querySelector('summary').focus({preventScroll:true});
 };
-$('liveBackToDirectory').onclick = () => {
-  setLiveView(false);
-  $('captureLive').focus();
-};
-
+$('liveBackToDirectory').onclick = () => showCaptureTab('library');
 const captureTabs = [...document.querySelectorAll('.capture-tabs [role="tab"]')];
+const exportViews = [...document.querySelectorAll('[data-export-view]')];
+for (const button of exportViews) {
+  button.onclick = () => showCaptureTab(button.dataset.exportView);
+}
 async function showCaptureTab(id) {
-  const selected = captureTabs.find(tab => tab.dataset.tab === id);
+  if (id === 'exportPage') id = 'library';
+  const exportView = exportViews.find(button => button.dataset.exportView === id);
+  const section = exportView ? 'exportPage' : id;
+  const selected = captureTabs.find(tab => tab.dataset.tab === section);
   if (!selected) return;
+  for (const button of exportViews) {
+    const active = button === exportView;
+    button.setAttribute('aria-pressed', String(active));
+    const panel = $(button.dataset.exportView);
+    panel.hidden = !active;
+    panel.classList.toggle('active', active);
+  }
   for (const tab of captureTabs) {
     const active = tab === selected;
     tab.classList.toggle('active', active);
@@ -5624,13 +4628,24 @@ async function showCaptureTab(id) {
     panel.hidden = !active;
     panel.classList.toggle('active', active);
   }
-  if (!livePreviewVisible()) disconnectLivePreviews();
+  $('live').hidden = id !== 'directory';
+  $('live').classList.toggle('active', id === 'directory');
+  if (livePreviewVisible()) {
+    refreshLiveSources();
+    pollMeta();
+    pollTouch();
+  } else disconnectLivePreviews();
+  window.recordingWrist?.refresh();
+  window.recordingWorld?.refresh();
   updateLiveQr();
   if (id !== 'review') {
     stopReviewPlayback();
     for (const view of reviewExoViews) view.video.pause();
   }
-  if (id === 'directory' && !$('importPanel').hidden) loadImports();
+  if (id === 'library') {
+    loadSessions().catch(error => toast(error.message));
+    loadImports().catch(error => toast(error.message));
+  }
   if (id === 'review') {
     if (reviewSessionId !== selectedSessionId || !reviewSessionId || pendingReviewSegment ||
         Boolean(reviewQuality) !== Boolean(sessions.find(s => s.session_id === selectedSessionId)?.processed)) {
@@ -5650,7 +4665,6 @@ async function showCaptureTab(id) {
 }
 for (const tab of captureTabs) {
   tab.addEventListener('click', () => {
-    if (tab.dataset.tab === 'directory') setLiveView(false);
     showCaptureTab(tab.dataset.tab);
   });
   tab.addEventListener('keydown', event => {
@@ -5690,38 +4704,23 @@ $('reviewSlider').addEventListener('change', event => {
 $('refreshCalib').addEventListener('click', loadCalibration);
 if ($('submitEyeCheck')) $('submitEyeCheck').addEventListener('click', submitEyeAssignment);
 
-$('startQnBotCalibration').addEventListener('click', async () => {
-  /* Starting a run means re-measuring: the bridge forces the SDK to ignore any
-     stored calibration record and to re-capture every stage. Disable the button
-     right away so a double click cannot send a second start before the next poll
-     reports the run's phase. */
-  $('startQnBotCalibration').disabled = true;
-  try {
-    await post('/api/qnbot/calibration/start');
-    $('qnbotCalibrationState').textContent = '标定启动中：本次会重新采集，请按提示摆姿势';
-    $('captureQnBotCalibration').disabled = true;
-    $('cancelQnBotCalibration').disabled = false;
-  } catch (e) {
-    $('startQnBotCalibration').disabled = false;
-    toast(e.message);
+for (const hand of ['left', 'right']) {
+  const suffix = hand === 'right' ? 'Right' : '';
+  for (const action of ['start', 'reuse', 'capture', 'cancel']) {
+    const button = $(action + 'QnBotCalibration' + suffix);
+    button.addEventListener('click', async () => {
+      const glove = state?.[hand === 'right' ? 'glove_right' : 'glove'];
+      button.disabled = true;
+      try {
+        await post('/api/qnbot/calibration/' + action, {hand, request_id: glove?.calibration_state?.request_id});
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        await pollState();
+      }
+    });
   }
-});
-$('reuseQnBotCalibration').addEventListener('click', async () => {
-  /* Enable the official output from the record already on disk. The bridge checks
-     the record with the SDK's own matching rules and only then calls
-     glove.start(), so this cannot begin a capture flow; the panel keeps saying
-     that nothing was re-measured. */
-  $('reuseQnBotCalibration').disabled = true;
-  try {
-    await post('/api/qnbot/calibration/reuse');
-    $('qnbotCalibrationState').textContent = '正在启用已存标定记录…';
-  } catch (e) {
-    $('reuseQnBotCalibration').disabled = false;
-    toast(e.message);
-  }
-});
-$('captureQnBotCalibration').addEventListener('click', async () => { try { await post('/api/qnbot/calibration/capture', {request_id: lastCalibRequest}); } catch(e){toast(e.message);} });
-$('cancelQnBotCalibration').addEventListener('click', async () => { try { await post('/api/qnbot/calibration/cancel'); } catch(e){toast(e.message);} });
+}
 $('refreshSessions').addEventListener('click', () => loadSessions().catch(error => toast(error.message)));
 /* Marker layout controls: the declared IDX -> position table, and the hand->vision registration
    it feeds. The table is written to outputs/capture-station/calibration/marker_layout.json. */
@@ -5778,13 +4777,17 @@ $('markerLayoutRows').addEventListener('input', (e) => {
 /* The 3 s window closes server-side, so the button confirms what was actually saved instead of
    leaving the operator to guess. Both zero references come out of that one window: the byte baseline
    the contact candidate uses, and the 23x20 resting grid the 3D taxel layer subtracts. */
-async function captureTouchBaseline() {
+async function captureTouchBaseline(hand = 'left') {
   try {
-    await post('/api/touch/baseline');
+    await post('/api/touch/baseline', {hand});
     toast('开始记录基线：请保持手套静置 3 秒');
     setTimeout(async () => {
       await pollState();
-      const glove = (state && state.glove) || {};
+      const glove = state?.[hand === 'right' ? 'glove_right' : 'glove'] || {};
+      if (hand === 'right') {
+        toast(glove.baseline_message || '等待右手数据');
+        return;
+      }
       if (!glove.baseline_ready) {
         toast('基线未保存：' + ((state && state.notice) || '数据不足'));
         return;
@@ -5794,12 +4797,11 @@ async function captureTouchBaseline() {
         ? ('基线已保存：字节基线 + 23×20 静置基线（最大 ' + summary.max + '、≥3 的格 '
            + summary.cells_at_least_3 + '，原始计数）')
         : '字节基线已保存，但压感静置基线未保存');
-      redrawHand();
     }, 3600);
   } catch (e) { toast(e.message); }
 }
-$('baseline').addEventListener('click', captureTouchBaseline);
-$('calibTouchBaseline').addEventListener('click', captureTouchBaseline);
+$('calibTouchBaselineRight').addEventListener('click', () => captureTouchBaseline('right'));
+$('calibTouchBaseline').addEventListener('click', () => captureTouchBaseline());
 // 触觉映射标定档 for the next recording (live hand card): '' = the latest version when capture starts. Kept across
 // reloads; locked while recording. The choice is written into the recording's binding at start (01 only reads it).
 const TOUCH_PICK_KEY = 'ego.capture.liveTouchProfile';
@@ -5942,8 +4944,7 @@ $('exportBtn').addEventListener('click', async () => {
   }
 });
 /* Camera images stream independently. Polling only handles device and recording state. */
-const touchBuf = [];                     // drained [seq, mono, score] samples
-let touchCursor = 0, lastQuickTouchDraw = 0, lastTouchDetailDraw = 0;
+let lastQuickTouchDraw = 0;
 let metaBusy = false, touchBusy = false, stateBusy = false;
 let metaStaleSince = 0, touchStaleSince = 0, stateStaleSince = 0;
 
@@ -5952,14 +4953,6 @@ function markStale(sinceVar, el) {
   const tag = $(el);
   if (tag) tag.classList.toggle('hidden', !stale);
   return stale;
-}
-
-/* An auxiliary panel failing must not silently hide the primary output.
-   Regression 2026-09-20: renderEmfPose threw on a missing #emfPoseTag id and
-   the shared try/catch in pollTouch swallowed it, so the joint angles and the
-   25-point skeleton were never rendered even though the server sent them. */
-function safeRender(label, fn) {
-  try { fn(); } catch (e) { console.error(label + ' 渲染失败：', e); }
 }
 
 function updatePreviewText(el, value) {
@@ -5989,8 +4982,7 @@ function updatePreviewStream(img, role, overlay, available) {
 
 function updateCameraPreview(cam, available, meta) {
   const img = $('cam' + cam), empty = $('empty' + cam);
-  const overlay = cam === 0 && $('livePoseOverlay').checked && Boolean(meta.vision_sides?.length);
-  updatePreviewStream(img, cam, overlay, available);
+  updatePreviewStream(img, cam, false, available);
   empty.hidden = available;
   const resolution = $('resolution' + cam);
   if (!available) {
@@ -6002,7 +4994,7 @@ function updateCameraPreview(cam, available, meta) {
   const size = meta.preview_size?.[cam] || meta.cam_shape[cam];
   const hz = (meta.preview_hz || [])[cam] || 0;
   updatePreviewText(resolution,
-    (size ? size.join('×') + ' · ' : '') + (overlay ? '视觉关键点' : hz ? hz.toFixed(0) + ' fps' : '实时'));
+    (size ? size.join('×') + ' · ' : '') + (hz ? hz.toFixed(0) + ' fps' : '实时'));
 }
 
 for (const id of ['cam0', 'cam1', 'exoPreview1', 'exoPreview2', 'exoPreview3']) {
@@ -6014,37 +5006,6 @@ for (const id of ['cam0', 'cam1', 'exoPreview1', 'exoPreview2', 'exoPreview3']) 
   });
 }
 
-const liveVisionInputs = {Left:$('liveVisionLeft'), Right:$('liveVisionRight')};
-let visionChange = false, visionSides = [], visualHits = [];
-function renderLiveVision() {
-  for (const [side, input] of Object.entries(liveVisionInputs)) {
-    input.disabled = visionChange || Boolean(state?.recording_blocker?.startsWith('当前为离线'));
-    input.checked = visionSides.includes(side);
-  }
-  $('livePoseOverlay').disabled = !visionSides.length;
-  const text = !visionSides.length ? '已关闭' : visualHits.length ?
-    '已识别' + visualHits.map(side => side === 'Left' ? '左手' : '右手').join('、') : '等待手入画';
-  dot($('poseDot'), visionSides.length ? (visualHits.length ? 'ok' : 'warn') : '');
-  updatePreviewText($('poseStatus'), text);
-}
-for (const input of Object.values(liveVisionInputs)) {
-  input.onchange = async () => {
-    const sides = Object.keys(liveVisionInputs).filter(side => liveVisionInputs[side].checked);
-    visionChange = true;
-    for (const control of Object.values(liveVisionInputs)) control.disabled = true;
-    try {
-      const result = await post('/api/live/vision', {sides});
-      visionSides = result.sides;
-      visualHits = [];
-    } catch (error) { toast(error.message); }
-    finally {
-      visionChange = false;
-      renderLiveVision();
-      pollMeta();
-    }
-  };
-}
-$('livePoseOverlay').onchange = pollMeta;
 document.addEventListener('visibilitychange', () => {
   if (livePreviewVisible()) {
     pollMeta();
@@ -6074,11 +5035,6 @@ async function pollMeta() {
     updatePreviewText($('recordingInfo'), rec ? rec.name || activeCaptureName || '会话 ' + rec.session_id : '');
     if (changed) setRecordingButtons(recording);
     if (!livePreviewVisible()) return;
-    if (!visionChange && Array.isArray(m.vision_sides)) {
-      visionSides = m.vision_sides;
-      visualHits = m.vision_detected || [];
-      renderLiveVision();
-    }
     window.recordingWorld?.updateEyeLabels(m.physical_eyes);
     window.recordingWorld?.updateExoSources(replaying ? {} : m.exo || {}, replaying ? [] : m.preview_hz);
     for (const cam of [0, 1]) updateCameraPreview(cam, m.previews_present[cam] && !replaying, m);
@@ -6103,83 +5059,26 @@ async function pollMeta() {
 }
 
 async function pollTouch() {
-  const detail = $('recordingTools').open && $('liveMore').open;
   const now = performance.now();
   if (touchBusy || !livePreviewVisible()) return;
   touchBusy = true;
   try {
-    const t = await api(detail ? '/api/live/touch?cursor=' + touchCursor : '/api/live/touch?compact=1');
+    const t = await api('/api/live/touch?compact=1');
     touchStaleSince = 0;
     if (!livePreviewVisible()) return;
     window.recordingWorld?.updateGloveJoints(t.joints || {});
     renderEmfHemisphere('left', t.glove && !t.glove_stale && !t.glove.stale ? t.glove.emf_hemisphere : null);
     renderEmfHemisphere('right', t.glove_right && !t.glove_right.stale ? t.glove_right.emf_hemisphere : null);
-    if (!detail) {
-      if (now - lastQuickTouchDraw >= 130) {
-        lastQuickTouchDraw = now;
-        renderQuickGlove(t.glove, t.glove?.stale);
-        renderQuickGlove(t.glove_right, t.glove_right?.stale, true);
-      }
-      markStale(0, 'touchStale');
-      return;
+    if (now - lastQuickTouchDraw >= 80) {
+      lastQuickTouchDraw = now;
+      deviceGloves.update('left', t.glove, t.joints?.left);
+      deviceGloves.update('right', t.glove_right, t.joints?.right);
     }
-    touchCursor = t.cursor;
-    if (t.window_reset) touchBuf.length = 0;
-    for (const s of t.samples) touchBuf.push(s);
-    while (touchBuf.length > 600) touchBuf.shift();
-    const drawDetails = now - lastTouchDetailDraw >= 120;
-    if (drawDetails) {
-      lastTouchDetailDraw = now;
-      drawTouch(touchBuf);
-    }
-    if (t.glove_right && state) {
-      state.glove_right = t.glove_right;
-      if (!$('live').hidden && !$('directory').hidden)
-        renderQuickGlove(t.glove_right, t.glove_right.stale, true);
-    }
-    if (t.glove && state) {
-      state.glove = Object.assign({}, state.glove, t.glove);
-      const g = t.glove;
-      if (!$('live').hidden && !$('directory').hidden) renderQuickGlove(g, t.glove_stale);
-      if (!$('liveMore').open || $('live').hidden || $('directory').hidden) return;
-      $('touchBadge').textContent = g.baseline_ready
-        ? ('基线已保存（相对响应' + (g.pressure_baseline_ready ? ' + 压感静置基线' : '；压感静置基线缺失') + '）')
-        : (g.calibrating ? '正在采集基线…' : g.pressure ? '原始触觉数据' : '等待数据');
-      // Primary output first: the 24 joint angles and the 25-point skeleton must
-      // render even if an auxiliary panel below throws (see safeRender note).
-      if (drawDetails) renderJointCommand(g);
-      // 25-point skeleton: the wireframe viewport is the primary pose output,
-      // the numeric node rows live in the collapsed <details> below it.
-      // The cam0 mode draws from its own cached payload, so it must redraw even while the glove
-      // has no pose; the EMF tactile layer rides on the same glove frame as the pose. The third
-      // condition covers a bridge that has never emitted a pose at all: the EMF gate drops every
-      // frame before the bridge can emit one, and without it this card would keep its "waiting"
-      // text forever, which is the silent case the card exists to remove.
-      if (g.skeleton_pose || handView.frame === 'cam0' || handPoseStallReason()) safeRender('手部骨骼可视化', () => {
-        drawHandSkeleton(g.skeleton_pose || null);
-        if (drawDetails) renderHandReadout(g.skeleton_pose || null);
-      });
-      if (!drawDetails) return;
-      if (handView.frame === 'cam0') safeRender('双眼投影检查', () => drawHandStereo());
-      if (g.values) safeRender('传感器条', () => drawSensors(Object.assign({}, state.glove, g)));
-      if (g.pressure) safeRender('压感网格', () => drawPressure(g.pressure));
-      if (g.emf) safeRender('EMF 姿态', () => renderEmfPose(g.emf));
-      if (g.score != null) {
-        let topFinger = '';
-        if (g.finger_scores) {
-          const best = Object.entries(g.finger_scores).sort((a, b) => b[1] - a[1])[0];
-          if (best && best[1] > 2) topFinger = ' · 最强 ' + (FINGER_ZH[best[0]] || best[0]);
-        }
-        $('touchValue').textContent =
-          '相对响应 ' + g.score.toFixed(1) + topFinger + ' · 原始相对值，尚未换算为压力';
-      }
-    }
-    if (!t.glove_stale) markStale(0, 'touchStale');
   } catch (e) { if (!touchStaleSince) touchStaleSince = Date.now(); }
   finally {
-    if (markStale(touchStaleSince, 'touchStale')) {
-      renderQuickGlove(null, true);
-      renderQuickGlove(null, true, true);
+    if (touchStaleSince && Date.now() - touchStaleSince > 3000) {
+      deviceGloves.update('left', null, null);
+      deviceGloves.update('right', null, null);
     }
     touchBusy = false;
   }
@@ -6204,7 +5103,6 @@ async function pollState() {
     const reconnected = Boolean(stateStaleSince || (TOKEN && TOKEN !== next.token));
     state = next;
     setLiveQrRecording(Boolean(state.recording));
-    $('standaloneLinks').hidden = !state.standalone;
     for (const advanced of document.querySelectorAll('[data-full-workflow]')) {
       advanced.hidden = Boolean(state.standalone);
     }
@@ -6227,8 +5125,8 @@ async function pollState() {
 }
 
 Promise.all([loadSessions(), pollState()]).then(async () => {
-  if (!sessions.length && !state?.recording && $('tabDirectory').getAttribute('aria-selected') === 'true') {
-    await showCaptureTab('calib');
+  if ($('tabCalib').getAttribute('aria-selected') === 'true') {
+    await showCaptureTab(state?.recording ? 'directory' : 'calib');
   }
   if (captureQuery.get('contactReview') === '1' && selectedSessionId) {
     await window.openContactCalibration?.(selectedSessionId, {firstPart:true});
@@ -6648,6 +5546,3 @@ $('mcalStop').addEventListener('click', async () => {
   catch (e) { toast(e.message); }
 });
 mcalLoop(); // resume the countdown if the page was reloaded mid-run
-
-/* ---- 25-point hand skeleton viewport ---- */
-bindHandView();

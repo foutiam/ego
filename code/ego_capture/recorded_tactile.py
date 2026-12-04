@@ -173,7 +173,7 @@ def _touch_sources(folder, hand):
               folder / 'derived/glove_signals.npz', folder / 'calibration.json',
               folder / 'derived/touch-baseline-inferred.json'] if hand == 'left'
              else [folder / 'derived/glove_right_cells.npz', folder / 'glove_right.bin',
-                   folder / 'glove_right-reads.csv', None, None, None])
+                   folder / 'glove_right-reads.csv', None, folder / 'calibration.json', None])
     sources = []
     for path in paths:
         if path and path.is_file():
@@ -216,6 +216,8 @@ def _summed_touch_samples(folder, origin, hand, sources):
             continue
         stat = path.stat()
         record = _recorded_calibration(path, stat.st_size, stat.st_mtime_ns)
+        if hand == 'right':
+            record = record.get('right_glove_calibration', {})
         values = ((record.get('touch_pressure_baseline') or {}).get('grid')
                   if cells.ndim == 3 else record.get('touch_baseline'))
         if values is not None:
@@ -374,13 +376,14 @@ def recorded_hand_at(folder, origin, time_s, *, timing=None, camera_axes=None, h
     if packet is not None:
         stamp, frame = packet
         calibration = {}
-        if hand == 'left':
-            path = folder / 'calibration.json'
-            try:
-                stat = path.stat()
-                calibration = _recorded_calibration(path, stat.st_size, stat.st_mtime_ns)
-            except FileNotFoundError:
-                pass
+        path = folder / 'calibration.json'
+        try:
+            stat = path.stat()
+            calibration = _recorded_calibration(path, stat.st_size, stat.st_mtime_ns)
+        except FileNotFoundError:
+            pass
+        if hand == 'right':
+            calibration = calibration.get('right_glove_calibration', {})
         raw_s = (stamp - origin) / 1e9
         sample_s = map_touch_time(raw_s, timing) if adjusted else raw_s
         sample.update(timeS=sample_s, rawTimeS=raw_s, timingApplied=adjusted,
@@ -390,5 +393,5 @@ def recorded_hand_at(folder, origin, time_s, *, timing=None, camera_axes=None, h
                       gloveStatus='')
     sample['hand'] = hand
     sample['skeleton_pose'], sample['skeletonStatus'] = (_skeleton_at(folder, origin, target) if hand == 'left'
-                                                       else (None, '当前录制保存右手原始触觉和 EMF，右手 SDK 骨架未接入。'))
+                                                       else (None, '当前录制保存右手原始触觉和 EMF，未保存右手骨架回放。'))
     return sample

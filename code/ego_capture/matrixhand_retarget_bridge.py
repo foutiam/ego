@@ -131,7 +131,7 @@ class NativeBridge:
         self.publish = ready
         self.state('reused' if ready else 'absent', message=(
             '使用已存的同手套、同手侧标定；重新佩戴后请重新标定。' if ready else
-            'Mac 原生 SDK 已连接，等待佩戴者完成手套标定（按页面提示逐姿势采集）。'))
+            'QnBot SDK 已连接，等待佩戴者完成手套标定（按页面提示逐姿势采集）。'))
 
     def command(self, message):
         if self.device is None:
@@ -225,11 +225,20 @@ class NativeBridge:
         self.sdk = self.device = None
 
 
-def main():
-    root = Path(sys.argv[1]).resolve() / 'qnbot-native'
+def configure_runtime(station_root):
+    root = Path(station_root).resolve() / 'qnbot-native'
     root.mkdir(parents=True, exist_ok=True)
     os.environ['QNBOT_SDK_HOME'] = str(root)
+    # The hand solver uses QNBOT_HOME separately from the SDK capture store.
+    os.environ['QNBOT_HOME'] = str(root)
+    if sys.platform == 'win32' and not os.environ.get('HOME'):
+        os.environ['HOME'] = str(Path.home())
     os.environ['QNBOT_LANGUAGE'] = 'zh-CN'
+    return root
+
+
+def main():
+    root = configure_runtime(sys.argv[1])
     # Reserve stdout for JSON, including when a native dependency prints to fd 1.
     output = os.fdopen(os.dup(1), 'w', buffering=1, encoding='utf-8')
     os.dup2(2, 1)
@@ -258,7 +267,7 @@ def main():
             wake.set()
 
     threading.Thread(target=read_input, daemon=True, name='matrixhand-input').start()
-    bridge.state('absent', message='等待新手套有效数据，随后加载 Mac 原生骨架 SDK…')
+    bridge.state('absent', message='等待新手套有效数据，随后加载 QnBot 骨架 SDK…')
     try:
         while True:
             wake.wait(.05)

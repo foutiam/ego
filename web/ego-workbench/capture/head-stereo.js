@@ -19,6 +19,7 @@
   let pendingToken = null;
   let deviceReady = false;
   let busy = false;
+  let boardOnly = false;
   let squareEdited = false;
   let liveController = null;
   let liveTimer = null;
@@ -165,9 +166,16 @@
 
   function renderProfiles(state) {
     const latest = state.latest ? { ...state.latest, vsDevice: state.latestVsDevice } : null;
+    if (state.boardOnly && !latest) {
+      $('headStereoProfiles').textContent = '相机未提供出厂内参。采集标定板后会同时求解两目的内参和相对位姿。';
+      $('headStereoPreviousProfiles').replaceChildren();
+      $('headStereoHistory').hidden = true;
+      $('headStereoSummary').textContent = '待标定';
+      return;
+    }
     const factory = { baselineMm: state.deviceBaselineMm };
     const archived = (state.versions || []).filter(v => v.version !== latest?.version);
-    if (latest) archived.push(factory);
+    if (latest && !state.boardOnly) archived.push(factory);
     $('headStereoProfiles').replaceChildren(profileRow(latest || factory, Boolean(latest || !state.error)));
     $('headStereoPreviousProfiles').replaceChildren(...archived.map(v => profileRow(v, false)));
     $('headStereoHistory').hidden = !archived.length;
@@ -177,6 +185,9 @@
 
   function render(state) {
     deviceReady = Boolean(state.serial);
+    boardOnly = Boolean(state.boardOnly);
+    if (boardOnly) refine.checked = true;
+    refine.closest('label').hidden = boardOnly;
     const serial = $('headStereoSerial');
     serial.textContent = deviceReady ? '头戴已连接' : '头戴未连接';
     serial.title = state.serial || '';
@@ -246,7 +257,8 @@
 
   function updateControls() {
     computeButton.disabled = busy || !deviceReady;
-    square.disabled = refine.disabled = busy;
+    square.disabled = busy;
+    refine.disabled = busy || boardOnly;
     saveButton.disabled = busy || !pendingToken;
     result.hidden = !pendingToken || liveController !== null;
     computeButton.classList.toggle('primary', result.hidden);

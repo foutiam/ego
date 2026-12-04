@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ego 采集工作台 · 三页设计原型</title>
+<style>
+:root{color-scheme:light;--ink:#172825;--muted:#4f645e;--line:#d6e1db;--green:#0e6653;--pale:#e1f1e9;font-family:"Inter","Microsoft YaHei UI",sans-serif;color:var(--ink);background:#f4f6f2}
+*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button,select{cursor:pointer}button,input,select{border:1px solid #bacac2;border-radius:6px;padding:.57rem .85rem;background:#fff;color:var(--ink)}
+button:disabled{opacity:.48;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #368fbc;outline-offset:2px}
+button[aria-pressed=true]{background:var(--pale);color:var(--green);border-color:#80ab99;font-weight:700}
+.primary{background:var(--green);color:white;border-color:var(--green);font-weight:700}.primary:hover:enabled{background:#094d3e}
+header{background:#132d27;color:#eff9f2;padding:0 max(4vw,20px);min-height:72px;display:flex;align-items:center;gap:clamp(20px,6vw,90px);flex-wrap:wrap}
+.brand{display:flex;gap:13px;align-items:center}.brand b{font-family:"Archivo Black","Arial Black",sans-serif;font-size:27px;letter-spacing:-2px}.brand span{font-size:13px;border-left:1px solid #739086;padding-left:13px}
+nav{display:flex;gap:8px;align-self:stretch}nav button{color:#caddd4;background:transparent;border:0;border-radius:0;min-width:70px;border-bottom:3px solid transparent;font-weight:600}nav button[aria-current=page]{color:white;border-bottom-color:#8cdebb}
+.sample{font-size:12px;color:#c6d9cf;margin-left:auto}main{max-width:1160px;margin:auto;padding:30px clamp(14px,3vw,38px) 44px}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.055em;margin:0 0 18px}
+h2{font-size:19px;margin:0 0 14px}h3{font-size:15px;margin:0 0 10px}p{line-height:1.65}.muted,small{color:var(--muted);font-size:13px}.tabs,.controls,.tools,.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.tabs{margin:0 0 18px}
+.grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,1fr);gap:15px;align-items:start}.card{border:1px solid var(--line);border-radius:12px;background:white;padding:20px;min-width:0}.card+.card.stack{margin-top:14px}
+.subhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}.subhead h2{margin-bottom:10px}
+.plot{background:#112d26;border-radius:7px;overflow:hidden}.plot canvas{display:block;width:100%;height:auto}.caption{display:block;margin-top:10px;color:var(--muted);font-size:13px}
+.axes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.axes input{width:100%;font-variant-numeric:tabular-nums}label.field{display:grid;gap:6px;margin:15px 0;color:var(--muted);font-size:13px}.axes .field{margin:10px 0 0}
+.controls{margin:15px 0}.feedback{min-height:20px;margin:9px 0 0;color:var(--green);font-size:13px}.chip{font-size:12px;border:1px solid var(--line);padding:3px 9px;border-radius:20px;background:#f5f8f6;color:var(--muted)}
+.list{list-style:none;padding:0;margin:0}.list li{padding:12px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:10px}.list li:last-child{border:0}.list li span:last-child{color:var(--muted)}
+.stereo{display:grid;grid-template-columns:1fr 1fr;gap:6px}.stereo figure{margin:0}.stereo figcaption{font-size:12px;color:var(--muted);padding:6px 0}
+.camera{aspect-ratio:1.72;overflow:hidden;position:relative;background:#112d26;border-radius:5px}.camera img{position:absolute;width:316%;height:auto;max-width:none;top:-33%;left:-4%;pointer-events:none}.camera.right img{left:-107%}
+.timer{font:600 30px "IBM Plex Mono",Consolas,monospace;letter-spacing:-1px;margin:12px 0}.session{display:flex;align-items:center;gap:10px;padding:12px 4px;border-bottom:1px solid var(--line);cursor:pointer}.session input{accent-color:var(--green)}.session small{margin-left:auto}
+.details{margin-top:22px;border-top:1px solid var(--line);padding-top:16px}.details summary{cursor:pointer;color:var(--muted);font-size:14px}.decisions{display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:18px;margin:18px 0}.decisions p{margin:0;color:var(--muted);font-size:14px}
+.range{display:flex;gap:8px}.range label{flex:1;min-width:0}.range input{width:100%}[hidden]{display:none!important}
+@media(max-width:760px){header{gap:14px;padding:10px 16px 0}.sample{order:1}nav{order:2;width:100%}nav button{flex:1;padding:9px}.grid{grid-template-columns:1fr}.card{padding:15px}main{padding-top:20px}}
+</style>
+</head>
+<body>
+<header><div class="brand"><b>EGO</b><span>采集工作台</span></div>
+<nav aria-label="工作流程"><button data-page="cal" aria-current="page">标定</button><button data-page="rec">录制</button><button data-page="out">导出</button></nav>
+<span class="sample">交互原型 · 示例数据</span></header>
+<main>
+<section id="cal"><h1>标定</h1>
+<div class="tabs" aria-label="标定对象"><button data-cal="camera" aria-pressed="false">头戴双目</button><button data-cal="glove" aria-pressed="false">手套与触觉</button><button data-cal="mount" aria-pressed="true">腕部安装</button></div>
+<div id="camera" class="card" hidden><h2>头戴双目</h2><ul class="list"><li><span>相机</span><span>DECXIN Camera</span></li><li><span>物理左右目</span><span>左目 CAM0　右目 CAM1</span></li><li><span>采集标定板姿态</span><span>覆盖中心、边缘及左右倾角</span></li><li><span>计算与核验</span><span>通过后保存双目档案</span></li></ul></div>
+<div id="glove" class="card" hidden><div class="subhead"><h2>手套与触觉</h2><select id="gloveHand" aria-label="选择手套"><option>左手</option><option>右手</option></select></div><ul class="list"><li><span>设备串口</span><span id="port">COM6</span></li><li><span>手套姿态</span><span>读取手套 SDK 标定档</span></li><li><span>触觉基线</span><span>静置采样</span></li></ul></div>
+<div id="mount" class="grid"><div class="card"><div class="subhead"><h2>标定块位置</h2><span class="chip">腕坐标系示意</span></div>
+<div class="plot"><canvas id="diagram" width="650" height="355" aria-label="标定块相对腕坐标原点的位置与翻转方向"></canvas></div>
+<small class="caption">实机视图叠加相机画面、标定块和手套 SDK 骨架。</small></div>
+<div class="card"><div class="subhead"><h2>手动安装参数</h2><select id="side" aria-label="标定手套"><option value="left">左手</option><option value="right">右手</option></select></div>
+<p class="muted">选择手套后载入对应的五面标定块模板。</p>
+<div class="axes"><label class="field">X（mm）<input id="mx" type="number" min="-500" max="500" step="any" value="0"></label><label class="field">Y（mm）<input id="my" type="number" min="-500" max="500" step="any" value="0"></label><label class="field">Z（mm）<input id="mz" type="number" min="-500" max="500" step="any" value="0"></label></div>
+<label class="field">朝向<select id="flip"><option value="">保持朝向</option><option value="X">绕 X 翻转 180°</option><option value="Y">绕 Y 翻转 180°</option><option value="Z">绕 Z 翻转 180°</option></select></label>
+<div class="controls"><button class="primary" id="saveMount">保存安装参数</button></div><p class="feedback" id="calMsg" role="status"></p></div></div>
+</section>
+<section id="rec" hidden><h1>录制</h1><div class="grid">
+<div class="card"><div class="subhead"><h2>双目预览</h2><small>归档画面示例</small></div><div class="stereo" id="recEyes"></div>
+<ul class="list"><li><span>左手 / 右手</span><span>COM6 / COM7</span></li><li><span>录制数据</span><span>双目视频、手套数据、触觉与时间戳</span></li></ul></div>
+<div class="card"><h2>本次录制</h2><label class="field">录制名称<input id="name" value="桌面抓取" maxlength="80"></label>
+<span class="chip" id="recState">待录制</span><div class="timer" id="timer">00:00</div>
+<div class="controls"><button class="primary" id="record">开始录制</button><button id="pause" hidden>暂停</button><button id="mark" hidden>添加标记</button></div>
+<div id="bound" class="muted">开始时绑定当前标定档案。</div><p id="recMsg" class="feedback" role="status"></p></div></div></section>
+<section id="out" hidden><h1>导出</h1><div class="grid"><div class="card"><div class="subhead"><h2>已保存录制</h2><small>可多选完整录制</small></div><div id="sessions"></div></div>
+<div class="card"><h2>导出内容</h2><label class="field">范围<select id="scope"><option value="full">完整录制 ZIP</option><option value="clip">选定片段</option></select></label>
+<div id="clip" hidden><div class="stereo" id="clipEyes"></div><div class="range"><label class="field">起点（秒）<input type="number" id="from" min="0" step=".1" value="0"></label><label class="field">终点（秒）<input type="number" id="to" min="0" step=".1" value="8"></label></div><small>实机流程在这里复核回放、质检结果与片段边界。</small></div>
+<p id="selection" class="muted"></p><button id="export" class="primary">预览导出清单</button><p class="feedback" id="exportMsg" role="status"></p></div></div></section>
+<details class="details"><summary>功能合并与代码迁移设计</summary><div class="decisions">
+<div><h3>标定统一写入档案</h3><p>合并设备连接、左右目指派、双目标定、左右手 SDK 与触觉基线、腕部安装。设备诊断和可选 EXO 设置在相应设备下展开。</p></div>
+<div><h3>录制绑定档案快照</h3><p>录制页只管理预览、命名、开始、暂停、标记和停止。进行中切换页面继续计时，配置修改留到停止后。回放和导出读取该次录制绑定的版本。</p></div>
+<div><h3>导出围绕一份会话列表</h3><p>合并目录导出、回放导出和片段交接。完整原始录制直接打包。片段才展开整理、质检和时间轴。外部素材导入作为会话列表的次级操作。</p></div>
+<div><h3>收敛入口和后台任务</h3><p>主导航只保留三页。移除视觉手关键点开关、模型加载、推理线程和自动安装估算入口。保留 AprilTag 定位、手套 SDK 原始数据及历史文件读取。</p></div>
+<div><h3>迁移现有实现</h3><p>标定页复用 head-stereo.js、recording-wrist.js。录制页复用现有设备服务和 Session 写盘。导出页复用当前 ZIP、QC 和选段处理。按页启动预览、轮询，拆分 app.js 中的相应事件处理。</p></div>
+<div><h3>退役旧门户</h3><p>专业下游处理按需从片段交接进入。新页面接管操作后，将旧入口跳转到对应页。以双手标定、录制中切页、历史会话回放和 ZIP 导出回归结果决定旧代码的删除范围。</p></div>
+</div></details></main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+function navigate(page){
+  for(const button of document.querySelectorAll('[data-page]')){
+    const chosen=button.dataset.page===page;
+    el(button.dataset.page).hidden=!chosen;
+    if(chosen)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
+  }
+}
+document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
+document.querySelectorAll('[data-cal]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('[data-cal]').forEach(other=>{
+    el(other.dataset.cal).hidden=other!==b;
+    other.setAttribute('aria-pressed',String(other===b));
+  });
+});
+el('gloveHand').onchange=()=>{el('port').textContent=el('gloveHand').selectedIndex?'COM7':'COM6';};
+const sideName={left:'左手',right:'右手'};
+const settings={left:{xyz:[0,0,0],flip:'',v:1},right:{xyz:[0,0,0],flip:'',v:1}};
+const axes=['mx','my','mz'].map(el);
+function draw(){
+  const c=el('diagram'),g=c.getContext('2d'),off=axes.map(a=>Number(a.value)||0);
+  const zoom=Math.min(1,100/(Math.max(...off.map(Math.abs))+1));
+  const project=([x,y,z])=>[325+(y*1.65+z*.8)*zoom,200+(-x*1.5-z*.53+y*.16)*zoom];
+  function line(a,b,color,width=1){const p=project(a),q=project(b);g.beginPath();g.moveTo(...p);g.lineTo(...q);g.lineWidth=width;g.strokeStyle=color;g.stroke();}
+  g.fillStyle='#122d26';g.fillRect(0,0,c.width,c.height);
+  for(let i=-140;i<=140;i+=20){line([0,i,-140],[0,i,140],'#284238');line([0,-140,i],[0,140,i],'#284238');}
+  const ends=[[105,0,0],[0,115,0],[0,0,140]],colors=['#ffb795','#9ddbac','#9dcfec'];
+  ends.forEach((v,i)=>{line([0,0,0],v,colors[i],2);const [x,y]=project(v);g.fillStyle=colors[i];g.font='15px monospace';g.fillText('XYZ'[i],x+4,y-4);});
+  const flip=el('flip').value,sign='XYZ'.split('').map(a=>flip && a!==flip?-1:1);
+  const corners=[[0,-30,-30],[0,30,-30],[0,30,30],[0,-30,30],[45,-30,-30],[45,30,-30],[45,30,30],[45,-30,30]];
+  function blockPoint(p){return p.map((v,i)=>v*sign[i]+off[i]);}
+  const points=corners.map(p=>project(blockPoint(p)));
+  [[0,1,2,3],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]].forEach(face=>{
+    g.beginPath();face.forEach((k,i)=>i?g.lineTo(...points[k]):g.moveTo(...points[k]));g.closePath();g.strokeStyle='#a2ceb5';g.lineWidth=2;g.stroke();
+  });
+  const top=project(blockPoint([45,0,0]));g.fillStyle='#fec574';g.beginPath();g.arc(...top,5,0,Math.PI*2);g.fill();
+  g.font='15px sans-serif';g.fillText('顶面',top[0]+9,top[1]-6);
+  const origin=project([0,0,0]);g.fillStyle='#fff';g.beginPath();g.arc(...origin,3,0,Math.PI*2);g.fill();
+}
+function loadHand(){const state=settings[el('side').value];axes.forEach((a,i)=>a.value=state.xyz[i]);el('flip').value=state.flip;el('calMsg').textContent='当前示例档案 v'+state.v;draw();}
+el('side').onchange=loadHand;for(const a of axes){a.required=true;a.oninput=draw;}el('flip').onchange=draw;
+el('saveMount').onclick=()=>{if(!axes.every(a=>a.reportValidity()))return;const hand=el('side').value,state=settings[hand];
+  state.xyz=axes.map(a=>Number(a.value));state.flip=el('flip').value;state.v++;
+  el('calMsg').textContent=sideName[hand]+'示例档案已保存为 v'+state.v;};
+loadHand();
+for(const region of ['recEyes','clipEyes'])for(const [i,label] of ['左目 · CAM0','右目 · CAM1'].entries()){
+  const fig=document.createElement('figure'),cam=document.createElement('div'),img=document.createElement('img'),cap=document.createElement('figcaption');
+  cam.className='camera'+(i?' right':'');img.src='../capture/images/04-timeline.png';img.alt='';cap.textContent=label;cam.append(img);fig.append(cam,cap);el(region).append(fig);
+}
+const sessions=[{name:'桌面抓取 · 样例',seconds:34,marks:2},{name:'双手交接 · 样例',seconds:52,marks:3}];
+const selected=new Set([sessions[0]]);
+let recording=null;
+function elapsed(){return recording.saved+(recording.started===null?0:Math.max(0,performance.now()-recording.started));}
+function timeText(s){return String(Math.floor(s/60)).padStart(2,'0')+':'+String(Math.floor(s%60)).padStart(2,'0');}
+function updateTimer(){if(recording)el('timer').textContent=timeText(elapsed()/1000);}
+setInterval(updateTimer,250);
+el('record').onclick=()=>{
+  if(!recording){
+    const name=el('name').value.trim();if(!name){el('recMsg').textContent='请填写录制名称';el('name').focus();return;}
+    recording={name,started:performance.now(),saved:0,marks:0};el('recState').textContent='录制中';el('recMsg').textContent='';
+    el('bound').textContent='已绑定示例档案：左手 v'+settings.left.v+'，右手 v'+settings.right.v;
+    el('record').textContent='停止并保存';el('pause').textContent='暂停';el('pause').hidden=el('mark').hidden=false;el('mark').disabled=false;el('name').disabled=true;
+    el('cal').querySelectorAll('button,input,select').forEach(c=>c.disabled=true);el('calMsg').textContent='停止录制后可调整标定。';updateTimer();
+  }else{
+    const seconds=elapsed()/1000;
+    const item={name:recording.name,seconds,marks:recording.marks};sessions.unshift(item);selected.clear();selected.add(item);
+    el('recMsg').textContent='示例录制已加入导出列表。';el('recState').textContent='已保存';el('record').textContent='开始录制';
+    el('timer').textContent=timeText(seconds);el('pause').hidden=el('mark').hidden=true;el('name').disabled=false;recording=null;
+    el('cal').querySelectorAll('button,input,select').forEach(c=>c.disabled=false);loadHand();renderSessions();
+  }
+};
+el('pause').onclick=()=>{if(recording.started!==null){recording.saved=elapsed();recording.started=null;el('pause').textContent='继续';el('recState').textContent='已暂停';}
+  else{recording.started=performance.now();el('pause').textContent='暂停';el('recState').textContent='录制中';}el('mark').disabled=recording.started===null;};
+el('mark').onclick=()=>{recording.marks++;el('recMsg').textContent='已添加标记 '+recording.marks+' · '+timeText(elapsed()/1000);};
+function renderSessions(){
+  el('sessions').replaceChildren();
+  for(const item of sessions){
+    const line=document.createElement('label'),check=document.createElement('input'),name=document.createElement('span'),info=document.createElement('small');
+    line.className='session';check.type='checkbox';check.checked=selected.has(item);
+    check.onchange=()=>{if(check.checked)selected.add(item);else selected.delete(item);updateExport();};
+    name.textContent=item.name;info.textContent=timeText(item.seconds)+' · '+item.marks+' 个标记';
+    line.append(check,name,info);el('sessions').append(line);
+  }updateExport();
+}
+function updateExport(){
+  const clip=el('scope').value==='clip',item=[...selected][0];el('clip').hidden=!clip;
+  if(clip&&selected.size===1){el('from').max=el('to').max=item.seconds.toFixed(1);}
+  el('selection').textContent=clip?'选择一条录制，设置片段的起止时间。':'已选择 '+selected.size+' 条，包含原始数据、元数据和已绑定的标定信息。';
+  el('export').disabled=clip?selected.size!==1:!selected.size;el('exportMsg').textContent='';
+}
+el('scope').onchange=updateExport;el('from').oninput=el('to').oninput=updateExport;
+el('export').onclick=()=>{
+  const items=[...selected],clip=el('scope').value==='clip',a=el('from').valueAsNumber,b=el('to').valueAsNumber;
+  if(clip&&!(a>=0&&b>a&&b<=items[0].seconds)){el('exportMsg').textContent='请将起止时间设在所选录制时长内，且终点大于起点。';return;}
+  el('exportMsg').textContent=clip?items[0].name+' · '+a+'–'+b+' 秒 · 片段交付包':items.map(i=>i.name+' · 完整录制').join(' / ');
+};
+renderSessions();
+</script>
+</body></html>
