@@ -1,5 +1,8 @@
 """Resolve a workflow segment and its reviewed recording without alias fallback."""
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[1] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[1] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import argparse
 from dataclasses import dataclass
@@ -15,7 +18,35 @@ _ITEMS_CACHE = {}          # Segments.items() per (viewer, project, registry, ..
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEWER = ROOT / 'outputs/toporetarget-human-pilot-20261026/viewer'
+# 2026-12-01: Segments.row reads paused ranges from visuotactile (code); 8796 task subprocesses start with only
+# scripts/ on sys.path, so make code/ importable here (idempotent) instead of in every caller.
+if str(ROOT / 'code') not in __import__('sys').path:
+    __import__('sys').path.append(str(ROOT / 'code'))
 IDENTIFIER = re.compile(r'[a-z0-9][a-z0-9_-]{0,95}')
+PUBLICATION_FILE = 'publication-01.json'
+
+
+def publication_path(viewer, key):
+    return _data_root.data_dir(Path(viewer)) / 'computed' / key / PUBLICATION_FILE
+
+
+def input_publication(segment, viewer=VIEWER):
+    try:
+        state = read(publication_path(viewer, segment.key))
+        if state.get('clip') == segment.key and state.get('segmentRevision') == segment.revision:
+            return state
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def publication_block(segment, viewer=VIEWER):
+    state = input_publication(segment, viewer)
+    if state and state.get('state') != 'ready':
+        if state['state'] in ('queued', 'running'):
+            return '01 正在准备交付，请稍候'
+        return state.get('reason') or '01 交付待就绪'
+    return None
 
 
 def read(path):
@@ -60,7 +91,7 @@ class Segments:
     def __init__(self, viewer=VIEWER, project=ROOT, registry=None, *, capture_root=None, standalone=False):
         self.viewer = Path(viewer)
         self.project = Path(project).resolve()
-        self.registry = Path(registry or self.project / 'data/ego/derived')
+        self.registry = Path(registry or _data_root.data_dir(self.project) / 'data/ego/derived')
         self.capture_root = Path(capture_root).resolve() if capture_root is not None else None
         self.standalone = standalone
 
@@ -73,7 +104,7 @@ class Segments:
         except FileNotFoundError:
             return False
         # Preparing the marker before moving the recording is safe on interruption.
-        return marker['recordingId'] == recording and not Path(marker['sourcePath']).exists()
+        return marker['recordingId'] == recording and not _data_root.resolve(marker['sourcePath']).exists()
 
     def session(self, recording, source):
         identifier(recording)
@@ -82,21 +113,21 @@ class Segments:
         if self.standalone and source != 'capture':
             raise ValueError('独立采集工作台只接受本站录制')
         if source == 'ego_raw':
-            root = self.project / 'data/ego/raw/sessions'
+            root = _data_root.data_dir(self.project) / 'data/ego/raw/sessions'
         elif source == 'touchscale_rgbd':
-            root = self.project / 'data/ego/external/touchscale'
+            root = _data_root.data_dir(self.project) / 'data/ego/external/touchscale'
         elif source == 'capture':
             if self.capture_root is None:
-                config = read(self.project / 'code/ego_capture/capture_config.json')
-                root = self.project / config['output_root'] / 'sessions'
+                root = _data_root.root() / 'sessions'          # capture_config output_root (mirror layout)
             else:
                 root = self.capture_root / 'sessions'
         else:
             raise ValueError('Unknown recording origin')
         root = root.resolve()
         path = (root / recording).resolve()
-        declared_root = self.capture_root if source == 'capture' and self.capture_root else self.project
-        if not root.is_relative_to(declared_root) or path.parent != root:
+        declared_root = (self.capture_root if source == 'capture' and self.capture_root
+                         else _data_root.data_workspace().resolve())   # recordings are data (mirror layout)
+        if not _data_root.within(root, declared_root) or path.parent != root:
             raise ValueError('Recording path escapes its declared source')
         metadata = read(path / 'metadata.json')
         if metadata.get('session_id') != recording:
@@ -170,10 +201,10 @@ class Segments:
                  self.registry / '.removed-recordings']
         registries = sorted(self.registry.glob('*/segments.json'))
         files += registries
-        roots = [self.project / 'data/ego/raw/sessions', self.project / 'data/ego/external/touchscale']
+        roots = [_data_root.data_dir(self.project) / 'data/ego/raw/sessions', _data_root.data_dir(self.project) / 'data/ego/external/touchscale']
         try:
             config = read(self.project / 'code/ego_capture/capture_config.json')
-            roots.append(self.capture_root / 'sessions' if self.capture_root else self.project / config['output_root'] / 'sessions')
+            roots.append(self.capture_root / 'sessions' if self.capture_root else _data_root.join(self.project, config['output_root']) / 'sessions')
         except (OSError, ValueError, KeyError):
             pass
         names = {r.parent.name for r in registries}
@@ -200,7 +231,7 @@ class Segments:
             recording = identifier(path.parent.name)
             if self.is_removed(recording):
                 continue
-            if not path.resolve().is_relative_to(self.registry.resolve()):
+            if not _data_root.within(path.resolve(), self.registry.resolve()):
                 raise ValueError('Segment registry path escapes its directory')
             data = read(path)
             if data.get('schema') != 'ego-workflow-segments-v1' or data.get('recordingId') != recording:
@@ -251,11 +282,11 @@ class Segments:
         """Every metadata.json recordings() lists (station captures, raw archives, TouchScale imports)."""
         try:
             config = read(self.project / 'code/ego_capture/capture_config.json')
-            station = (self.capture_root / 'sessions') if self.capture_root else self.project / config['output_root'] / 'sessions'
+            station = (self.capture_root / 'sessions') if self.capture_root else _data_root.join(self.project, config['output_root']) / 'sessions'
         except (OSError, ValueError, KeyError):
             station = None
         out = []
-        for root in (station, self.project / 'data/ego/raw/sessions', self.project / 'data/ego/external/touchscale'):
+        for root in (station, _data_root.data_dir(self.project) / 'data/ego/raw/sessions', _data_root.data_dir(self.project) / 'data/ego/external/touchscale'):
             if root is None or not root.is_dir():
                 continue
             for path in sorted(root.glob('*/metadata.json')):
@@ -275,8 +306,9 @@ class Segments:
                  derived / 'world-reference.json', derived / 'world-frame.json', derived / 'paired_frames.jsonl',
                  derived / 'world-settings.json', segment.session / 'calibration.json', segment.session / 'metadata.json',
                  self.viewer / 'computed' / segment.key / 'manifest-01-delivery.json',
+                 publication_path(self.viewer, segment.key),
                  cache_dir(segment) / 'preview.json', cache_dir(segment) / 'overlay.json',
-                 self.project / 'outputs/capture-station/calibration/head-stereo/bindings.json']
+                 _data_root.data_dir(self.project) / 'outputs/capture-station/calibration/head-stereo/bindings.json']
         out = []
         for path in files:
             try:
@@ -296,8 +328,10 @@ class Segments:
             state = alignment_state(segment)
         except (OSError, ValueError, KeyError):
             state = dict(aligned=False, reason='世界系文件无法读取')
+        publication = input_publication(segment, self.viewer)
         return dict(row, aligned=state['aligned'], alignmentReason=state.get('reason'),
-                    deliveryStatus=delivery_status(segment, self.viewer), frameCache=self.frame_cache(segment))
+                    deliveryStatus=delivery_status(segment, self.viewer), frameCache=self.frame_cache(segment),
+                    **({'publication': publication} if publication else {}))
 
     def input_status(self, segment):
         from workflow_capture_inputs import capture_inputs
@@ -338,11 +372,11 @@ class Segments:
                 by_recording.setdefault(segment.recording_id, []).append(segment.key)
         if self.capture_root is None:
             config = read(self.project / 'code/ego_capture/capture_config.json')
-            station = self.project / config['output_root'] / 'sessions'
+            station = _data_root.join(self.project, config['output_root']) / 'sessions'
         else:
             station = self.capture_root / 'sessions'
-        roots = (('capture', station), ('ego_raw', self.project / 'data/ego/raw/sessions'),
-                 ('touchscale_rgbd', self.project / 'data/ego/external/touchscale'))
+        roots = (('capture', station), ('ego_raw', _data_root.data_dir(self.project) / 'data/ego/raw/sessions'),
+                 ('touchscale_rgbd', _data_root.data_dir(self.project) / 'data/ego/external/touchscale'))
         rows = {}
         for origin, root in roots:
             for path in sorted(root.glob('*/metadata.json')) if root.is_dir() else ():
@@ -421,7 +455,7 @@ def display_fields(label=None, source=None):
 
 
 def register(recording, name, start, end, category='normal', *, label=None, source=None, segments=None,
-             preview_root=ROOT):
+             preview_root=ROOT, defer=None):
     if category not in {'normal', 'miss', 'adjust', 'abort', 'reference', 'sync', 'hand_identity'}:
         raise ValueError('Unsupported segment category')
     segments = segments or Segments()
@@ -434,7 +468,10 @@ def register(recording, name, start, end, category='normal', *, label=None, sour
     from workflow_capture_inputs import capture_inputs, publish_json
     # The frame and its origin belong to the recording. Registration only exports this interval.
     whole = False
-    if segments.standalone:
+    if defer is not None:
+        # The worker checks the source again before it builds the delivery.
+        pass
+    elif segments.standalone:
         capture_inputs(item, project=preview_root)
     else:
         from workflow_alignment import NOT_ALIGNED, RECORDING_WORLD, segment_world
@@ -453,14 +490,16 @@ def register(recording, name, start, end, category='normal', *, label=None, sour
             raise ValueError('该录制已从工作流移除')
         existing = next((s for s in segments.items() if s.recording_id==recording and s.segment_id==name),None)
         manifest = segments.viewer/'computed'/item.key/'manifest-01-delivery.json'
-        if existing:
-            if not whole or existing.key!=item.key or manifest.is_file():
-                raise ValueError('该录制已有同名片段，请使用不同名称。')
-        else:
+        if existing and (existing.key != item.key or (defer is None and (not whole or manifest.is_file()))):
+            raise ValueError('该录制已有同名片段，请使用不同名称。')
+        publication = defer(item, existing is None) if defer is not None else None
+        if not existing:
             data = read(path) if path.exists() else dict(schema='ego-workflow-segments-v1',
                                                          recordingId=recording, segments=[])
             data['segments'].append(row)
             publish_json(path, data)
+        if defer is not None:
+            return dict(item.identity(), publication=publication)
         if whole and (item.session/'derived/world-reference.json').is_file():
             from workflow_delivery import write_delivery
             _, delivered = write_delivery(item.key,viewer=segments.viewer,segments=segments,project=segments.project)
@@ -469,7 +508,39 @@ def register(recording, name, start, end, category='normal', *, label=None, sour
                 # the page falls back to the ~5 Hz QC previews (009, 2026-11-29).
                 from workflow_frame_cache import ensure_cache
                 ensure_cache([item.key], segments, workers=1)
+    node015_resolve(item.key)
     return item.identity()
+
+
+NODE015_RUNNER = VIEWER / 'compute' / 's015_object_model.py'
+NODE015_TIMEOUT_S = 60
+
+
+def node015_resolve(key):
+    """1.5 object model node (2026-12-01): a newly published segment gets its manifest-015 from 02's runner
+    (`s015_object_model.py resolve --seg <key>`, its own process, 60 s); without the runner, or when it fails, the
+    migration's generator writes it (migrate_node015.ensure_segment, never overwriting). Never raises: publication
+    has already succeeded. Returns 'runner' | 'fallback' | None."""
+    import subprocess
+    import sys
+    if NODE015_RUNNER.is_file():
+        try:
+            out = subprocess.run([sys.executable, '-B', str(NODE015_RUNNER), 'resolve', '--seg', key], cwd=str(ROOT),
+                                 capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                 timeout=NODE015_TIMEOUT_S, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if out.returncode == 0:
+                return 'runner'
+            print(f'[segments] s015 resolve {key} failed ({out.returncode}): {(out.stderr or out.stdout)[-300:]}',
+                  file=sys.stderr)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f'[segments] s015 resolve {key} failed: {error}', file=sys.stderr)
+    try:
+        from migrate_node015 import ensure_segment
+        ensure_segment(key)
+        return 'fallback'
+    except Exception as error:                     # noqa: BLE001 - publication already succeeded
+        print(f'[segments] manifest-015 for {key} not written: {error}', file=sys.stderr)
+        return None
 
 
 def main():

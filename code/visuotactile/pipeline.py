@@ -11,7 +11,9 @@ import re
 import shutil
 import time
 from pathlib import Path
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import cv2
 import numpy as np
@@ -146,6 +148,31 @@ def raw_reads(path, kind, *, index_bytes=None):
 
 REVIEW_DRAFT = 'capture-preview.json'
 
+def _decode_qc_packets(packets, video, check):
+    """Decode each eye in order while keeping a single FIFO for receipt binding."""
+    pools = [ThreadPoolExecutor(max_workers=1, thread_name_prefix=f'qc-hevc-cam{eye}')
+             for eye in (0, 1)]
+    pending = deque()
+
+    def accept(job):
+        check()
+        eye, message, result = job
+        return eye, message, result.result()
+
+    try:
+        for eye, message in packets:
+            payload = first(protobuf(message.payload), 3, b'')
+            result = pools[eye].submit(video[eye].decode, payload, message.device_ns)
+            pending.append((eye, message, result))
+            if len(pending) == 8:
+                yield accept(pending.popleft())
+        while pending:
+            yield accept(pending.popleft())
+    finally:
+        for pool in pools:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+
 
 def process_session(path, config, progress=lambda _:None, infer_pose=True, *, publish_quality=True, decoded_frames=None):
     path=Path(path);meta=read_json(path/'metadata.json')
@@ -194,22 +221,29 @@ def process_session(path, config, progress=lambda _:None, infer_pose=True, *, pu
     task_range = recorded_task_range(meta)
     pauses = paused_ranges(meta)
     display = StereoDisplayWriter(path, config['minimum_free_bytes'])
-    try:
-        for data,host,mono in raw_reads(path,'camera'):
+
+    def camera_packets():
+        processing_limit = float(config.get('processing_max_seconds',
+                                            max(900., min(7200., float(meta.get('duration_s', 0)) * 3))))
+        for data, host, mono in raw_reads(path, 'camera'):
             check()
-            processing_limit=float(config.get('processing_max_seconds',max(900.,min(7200.,float(meta.get('duration_s',0))*3))))
-            if time.monotonic()-start>processing_limit:raise ValueError('QC processing time limit reached; original recording retained')
-            for msg in parser.feed(data,host,mono):
-                c=parser.channels.get(msg.stream_id,{})
-                if c.get('schema')!='foxglove.CompressedVideo':continue
-                cam=0 if c['topic'].endswith('/0') else 1
+            if time.monotonic() - start > processing_limit:
+                raise ValueError('QC processing time limit reached; original recording retained')
+            for msg in parser.feed(data, host, mono):
+                channel = parser.channels.get(msg.stream_id, {})
+                if channel.get('schema') == 'foxglove.CompressedVideo':
+                    yield (0 if channel['topic'].endswith('/0') else 1), msg
+
+    try:
+        with closing(_decode_qc_packets(camera_packets(), video, check)) as decoded_packets:
+            for cam, msg, decoded_images in decoded_packets:
                 if decoded_frames is not None and decoded_frames.enabled:
                     decoded_frames.add_packet(cam, msg, origin)
                 clocks = packet_clocks[cam]
                 clocks[msg.device_ns] = (msg.host_ns, msg.host_mono_ns)
                 if len(clocks) > 256:
                     clocks.popitem(last=False)
-                for decoded in video[cam].decode(first(protobuf(msg.payload),3,b''),msg.device_ns):
+                for decoded in decoded_images:
                     stamp=decoded.pts
                     frame_clock=clocks.pop(stamp,None)
                     if frame_clock is None:

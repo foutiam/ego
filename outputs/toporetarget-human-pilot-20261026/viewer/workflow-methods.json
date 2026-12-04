@@ -1,0 +1,56 @@
+{
+ "version": 1,
+ "note": "Method registry index: ports here, one file per node under workflow-methods/.",
+ "segmentDefaults": {
+  "skeleton": {
+   "skeleton": "human_emf_tip_ik",
+   "note": "registered seg- segments: 03 default (owner 2026-11-30); human_emf_clean_v2 stays selectable; tip_ik reads 01 per-frame wristSigma and fusedWrists"
+  },
+  "source_physics": {
+   "sourceMethod": "source04_abc",
+   "note": "registered seg- segments: 04 default (the other 04 method has no segment runner); canonical clips keep their own default"
+  }
+ },
+ "ports": {
+  "recording": "录制片段",
+  "images": "同步相机",
+  "handSamples": "手套与腕部观测",
+  "touch": "原始触觉",
+  "model": "录制物体模型",
+  "support": "支撑与初态",
+  "camera": "相机位姿",
+  "objectTrack": "物体轨迹",
+  "object30": "30 Hz 物体轨迹",
+  "objectEvidence": "物体证据（逐曝光 6D 位姿与协方差，纯视觉）",
+  "poseMeasurements": "逐帧位姿测量（FoundationPose，逐曝光 6D 测量与得分）",
+  "handPose": "手形",
+  "hand30": "带腕姿的 30 Hz 手形",
+  "sourceMotion": "源交互动作",
+  "targetMotion": "重定向动作",
+  "targetObject": "目标物体配置",
+  "targetScene": "目标环境与初态",
+  "variantMotion": "泛化动作",
+  "export": "导出产物",
+  "touchMap": "触觉映射",
+  "contact30": "30 Hz 逐触点接触",
+  "touchAtlas": "触觉静态映射（手套格→手）",
+  "exoObservations": "固定外部 EXO 相机（视频、主机时钟时间戳、内参、标定板外参与逐帧腕标签观测；01 标注，不计入交付指纹）",
+  "exoCamera": "可选固定 EXO 相机（视频、每帧在 01 网格时钟上的时间、内参、T_world_from_camera；没有 EXO 时 present=false；schema ego-01-exo-camera-v1；01 标注，不计入交付指纹）",
+  "handSamples.wristSigma": "逐帧腕点不确定度（腕标签检测与位姿拟合，sigmaMm/sigmaDeg；01 标注）",
+  "handSamples.fusedWrists": "01 最终腕位姿（头戴双目 + EXO 逆方差融合，世界系，sigmaMm/sigmaDeg、method、来源；01 标注）",
+  "handMano30": "30 Hz MANO 手（03 由 tip_ik 拟合：逐帧位姿、顶点与触点块落在 MANO 面上；schema ego-03-hand-mano-30hz-v1；02 / 04 共用）",
+  "objectModel": "片段物体模型"
+ },
+ "nodes": {
+  "input": "workflow-methods/input.json",
+  "object_model": "workflow-methods/object_model.json",
+  "skeleton": "workflow-methods/skeleton.json",
+  "tracking": "workflow-methods/tracking.json",
+  "source_physics": "workflow-methods/source_physics.json",
+  "retarget": "workflow-methods/retarget.json",
+  "objects": "workflow-methods/objects.json",
+  "scene": "workflow-methods/scene.json",
+  "improve": "workflow-methods/improve.json",
+  "output": "workflow-methods/output.json"
+ }
+}

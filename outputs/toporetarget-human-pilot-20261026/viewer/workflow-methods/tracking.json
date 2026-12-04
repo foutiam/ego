@@ -1,0 +1,327 @@
+{
+ "node": "tracking",
+ "inputs": [
+  "recording",
+  "images",
+  "handSamples",
+  "touch",
+  "model",
+  "support",
+  "camera",
+  "contact30",
+  "exoCamera",
+  "objectModel"
+ ],
+ "outputs": [
+  "objectTrack",
+  "object30",
+  "model",
+  "support",
+  "camera",
+  "objectEvidence",
+  "poseMeasurements"
+ ],
+ "methods": {
+  "object_perception_base": {
+   "label": "02 共享感知（第一层）",
+   "mode": "auxiliary",
+   "outputHz": 30,
+   "segPointer": "manifest-02-base-30hz.json",
+   "layer": "perception",
+   "layerOrder": 1,
+   "note": "每段算一次，所有 02 方法共用：按 07 物体模型定目标身份；SAM 2.1 视频同时分割目标、手和相似干扰物（两眼）；FoundationStereo 目标周围深度；接触端口（默认读 03 快速接触 contact30，后备为 01 手套规则）。只读 01 端口和 03 快速接触，不读 03 手型。",
+   "inputs": [
+    "images",
+    "camera",
+    "model",
+    "handSamples",
+    "touch",
+    "contact30"
+   ],
+   "optionalInputs": [
+    "exoCamera"
+   ],
+   "outputs": [],
+   "consumes": [
+    "01:images",
+    "01:camera",
+    "01:model",
+    "01:handSamples.wrists",
+    "03:hand03_touch_fast/contact30"
+   ],
+   "produces": [
+    "targetIdentity",
+    "objectMasks",
+    "handMasks",
+    "distractorMasks",
+    "stereoDepth",
+    "contactPrior"
+   ],
+   "segRunner": "run_segment",
+   "segDependsOn": [],
+   "segRequires": [
+    {
+     "node": "skeleton",
+     "method": "hand03_touch_fast",
+     "port": "contact30"
+    }
+   ],
+   "resource": "gpu",
+   "gpuStages": {
+    "detect": 5.5,
+    "segment": 3.0,
+    "depth": 5.5
+   },
+   "ramGb": 7.5,
+   "maxConcurrent": 1,
+   "rampS": 180,
+   "timeoutS": 1500,
+   "role": "prerequisite",
+   "channel": "published",
+   "typicalS": 200,
+   "commitGb": 20
+  },
+  "scene_support_02_base": {
+   "label": "02 桌面支撑（第二层）",
+   "mode": "auxiliary",
+   "outputHz": 30,
+   "segPointer": "manifest-08-support-base-30hz.json",
+   "layer": "support",
+   "layerOrder": 2,
+   "note": "只读第一层的深度和分割：静止段物体周围环形桌面点 RANSAC 得全局桌面；物体脚下窄环和物体自身最低深度点判断局部支撑（垫片、书等）。输出 04 能读的 08 支撑面格式（table、supports、cupRestsOn）。约 2 秒，CPU。",
+   "inputs": [
+    "images",
+    "camera",
+    "model"
+   ],
+   "outputs": [
+    "support"
+   ],
+   "consumes": [
+    "02:object_perception_base/stereoDepth",
+    "02:object_perception_base/objectMasks",
+    "02:object_perception_base/handMasks",
+    "01:model"
+   ],
+   "produces": [
+    "support"
+   ],
+   "segRunner": "run_segment",
+   "segDependsOn": [
+    "object_perception_base"
+   ],
+   "resource": "cpu",
+   "timeoutS": 300,
+   "role": "prerequisite",
+   "channel": "published",
+   "typicalS": 7,
+   "ramGb": 2.5
+  },
+  "object_pose_measure_02": {
+   "outputHz": 30,
+   "label": "02 逐帧位姿测量（第三层）",
+   "channel": "published",
+   "mode": "auxiliary",
+   "note": "每段算一次、所有 02 方法共用：FoundationPose 两眼逐帧测量 + 复核（s4_track），不含触觉、持握或图求解。S4 + 触觉与纯视觉证据都读这一份。",
+   "inputs": [
+    "images",
+    "camera",
+    "model"
+   ],
+   "outputs": [
+    "poseMeasurements"
+   ],
+   "segRunner": "run_segment",
+   "segDependsOn": [
+    "object_perception_base",
+    "scene_support_02_base"
+   ],
+   "resource": "gpu",
+   "gpuStages": {
+    "track": 5.0
+   },
+   "ramGb": 6,
+   "timeoutS": 600,
+   "typicalS": 75,
+   "role": "prerequisite",
+   "layer": "tracking",
+   "layerOrder": 3,
+   "consumes": [
+    "02:object_perception_base/objectMasks",
+    "02:object_perception_base/stereoDepth",
+    "02:scene_support_02_base/support",
+    "01:images",
+    "01:camera",
+    "01:model"
+   ],
+   "produces": [
+    "poseMeasurements"
+   ],
+   "segPointer": "manifest-02-pose-measure-30hz.json"
+  },
+  "object_contact_s4_touch_v3": {
+   "label": "S4 + 触觉 v3（接触后追踪）",
+   "mode": "compute",
+   "outputHz": 30,
+   "segPointer": "manifest-s4-touch-v3-30hz.json",
+   "pointer": "manifest-s4-touch-v3-30hz.json",
+   "methodVersion": "v3-20261201c",
+   "layer": "tracking",
+   "role": "prior",
+   "note": "可选的 03 handSurface 输入（S4V3_OPTS=contact，默认关）启用时必须同时补 segRequires {node: skeleton, method: human_emf_clean_v2, port: handSurface}（规划器据此拒绝缺失的 03）。读取当前 S4 + 触觉结果的逐帧测量（不重算分割/深度/FoundationPose，CPU 约 5 秒），做整段求解：触觉握持段 + 离手腕距离闸门；逐帧握法（静置/刚握/捏握/滑动/自由）整段前后向选择，输出 holdPhase 供 04 直接读；抓起绑定（接触前静止位姿定握持偏移）；两头静止位姿核对整次抓握（抓前静止→随腕→放下后静止，误差<3 cm 才成立，期间不符的测量拒收）并给出握持起止范围；逐帧置信度分身份/位置/倾角（绕轴转角不可观测）；03 手表面接触约束默认关闭（手指级接触归 04 A）；V6 式融合（握持预测与新测量由同帧两眼遮罩决定）。读 02 底座（目标、遮罩、深度、触觉端口）与第二层桌面支撑；触觉优先 03 快速触觉，回退 01 手套规则。代码 compute/s4v3_*.py。",
+   "inputs": [
+    "images",
+    "camera",
+    "model",
+    "handSamples",
+    "touch"
+   ],
+   "optionalInputs": [
+    "exoCamera",
+    "support",
+    "contact30"
+   ],
+   "outputs": [
+    "objectTrack",
+    "object30"
+   ],
+   "consumes": [
+    "02:object_perception_base/targetIdentity",
+    "02:object_perception_base/objectMasks",
+    "02:object_perception_base/handMasks",
+    "02:object_perception_base/stereoDepth",
+    "02:object_perception_base/contact",
+    "02:scene_support_02_base/support",
+    "03:hand03_touch_fast/contact30",
+    "03:human_emf_clean_v2/handSurface (optional, off by default)",
+    "01:model"
+   ],
+   "produces": [
+    "object30",
+    "holdPhase",
+    "holdMode",
+    "holdIntervals",
+    "confidence"
+   ],
+   "resource": "cpu",
+   "segRunner": "run_segment",
+   "segDependsOn": [
+    "object_perception_base",
+    "scene_support_02_base",
+    "object_pose_measure_02"
+   ],
+   "timeoutS": 300,
+   "writesPointers": [
+    "manifest-s4-touch-v3-30hz.json"
+   ],
+   "channel": "published",
+   "typicalS": 10,
+   "deprecation": {
+    "field": "holdPhase",
+    "replacedBy": "04A.hold",
+    "until": "04A hold validated on normal-1..10 and >= 2026-12-13",
+    "note": "02 hold / grip outputs (holdPhase, holdIntervals, holdMode, graspPhase) are a prior; holds are decided in 04 Part A"
+   },
+   "aliases": [
+    {
+     "id": "object_contact_s4_touch",
+     "pointer": "manifest-s4-touch-30hz.json",
+     "until": "04A hold validated on normal-1..10 and >= 2026-12-13",
+     "note": "S4 + touch v2 merged into v3"
+    }
+   ],
+   "ramGb": 2
+  },
+  "object_mesh_s7_parametric": {
+   "static": true,
+   "outputHz": null,
+   "label": "录制物体网格 · 参数杯体",
+   "channel": "testing",
+   "mode": "auxiliary",
+   "note": "07 整条录制的参数杯体网格（07 物体模型来源，不是 02 的依赖层）：不在 02 方法面板和依赖链中列出；07 算出后，可在「02 物体模型（整条录制）」选择器中替代手动选择的物体模型（如 白杯2）。 原说明：现行链路的网格来源（base、measure、v3 从 objects07 读取）：由 07 档案生成参数化水密杯网格；没有 07 网格时先跑它。",
+   "inputs": [
+    "model"
+   ],
+   "outputs": [
+    "model"
+   ],
+   "pointer": "manifest-07-mesh.json",
+   "hidden": true
+  },
+  "scene_camera_smoothing_s3": {
+   "outputHz": 30,
+   "label": "录制相机轨迹 · 有界平滑",
+   "channel": "testing",
+   "mode": "auxiliary",
+   "role": "legacy",
+   "note": "对 01 相机位姿做有界平滑（平移≤5 mm，转角≤0.5°）；原位姿保留，下游可选用。",
+   "inputs": [
+    "camera"
+   ],
+   "outputs": [
+    "camera"
+   ],
+   "pointer": "manifest-08-camera-smoothing.json"
+  },
+  "object_rgbd_mesh": {
+   "legacy": true,
+   "label": "RGB-D 物体追踪",
+   "channel": "published",
+   "mode": "compute",
+   "inputs": [
+    "images",
+    "model"
+   ],
+   "outputs": [
+    "objectTrack"
+   ],
+   "role": "legacy"
+  },
+  "object_evidence_02": {
+   "outputHz": 30,
+   "label": "02 物体证据（纯视觉）",
+   "channel": "published",
+   "mode": "compute",
+   "note": "02 发布的物体证据（role evidence，ego-02-evidence-v1）：逐曝光目标 6D 位姿 + 6×6 协方差、测量/推断标记、两眼掩膜 IoU / 可见比例、相对第二层支撑的高度与位移、是否相对支撑移动。只用视觉：S4 FoundationPose 测量（复用 S4 + 触觉 同一底座上的追踪）+ 只含静止/自由运动的证据图（无持握、无接触因子）。持握、握持与接触归属由 04 A 决定。只用 CPU。",
+   "inputs": [
+    "images",
+    "camera",
+    "model"
+   ],
+   "outputs": [
+    "objectEvidence",
+    "object30"
+   ],
+   "pointer": "manifest-02-evidence-30hz.json",
+   "segRunner": "run_segment",
+   "segDependsOn": [
+    "object_perception_base",
+    "scene_support_02_base",
+    "object_pose_measure_02"
+   ],
+   "resource": "cpu",
+   "timeoutS": 300,
+   "writesPointers": [
+    "manifest-02-evidence-30hz.json"
+   ],
+   "layer": "tracking",
+   "role": "evidence",
+   "consumes": [
+    "02:object_perception_base/objectMasks",
+    "02:object_perception_base/stereoDepth",
+    "02:scene_support_02_base/support",
+    "02:object_pose_measure_02/poseMeasurements",
+    "01:model",
+    "01:camera",
+    "01:images"
+   ],
+   "produces": [
+    "objectEvidence",
+    "object30"
+   ],
+   "typicalS": 15,
+   "ramGb": 1.5,
+   "commitGb": 4.5
+  }
+ }
+}

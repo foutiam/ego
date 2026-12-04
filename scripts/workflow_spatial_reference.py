@@ -1,5 +1,8 @@
 """01 spatial contract. R is immutable. All SE(3) matrices map column vectors from right to left."""
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[1] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[1] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import hashlib
 import json
@@ -138,7 +141,7 @@ def safe_asset(session, name):
     if not name:
         raise ValueError('EXO asset is missing')
     p = (session / name).resolve()
-    if not p.is_relative_to(session.resolve()):
+    if not _data_root.within(p, session.resolve()):
         raise ValueError('EXO asset lies outside the recording')
     return p
 

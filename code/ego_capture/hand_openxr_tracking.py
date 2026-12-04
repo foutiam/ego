@@ -45,6 +45,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ego_hand.kinematics import matrix_to_quaternion_xyzw
+
 from visuotactile import skeleton_stream
 
 # ---------------------------------------------------------------- node and landmark tables
@@ -482,41 +484,6 @@ def quaternion_xyzw_to_matrix(quaternion) -> np.ndarray:
         [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
         [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
     ], dtype=float)
-
-
-def matrix_to_quaternion_xyzw(matrix) -> tuple:
-    """Rotation matrix -> unit quaternion (x, y, z, w), sign-normalised to w >= 0."""
-    m = np.asarray(matrix, dtype=float).reshape(3, 3)
-    trace = float(m[0, 0] + m[1, 1] + m[2, 2])
-    if trace > 0.0:
-        s = math.sqrt(trace + 1.0) * 2.0
-        w = 0.25 * s
-        x = (m[2, 1] - m[1, 2]) / s
-        y = (m[0, 2] - m[2, 0]) / s
-        z = (m[1, 0] - m[0, 1]) / s
-    elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
-        s = math.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2]) * 2.0
-        w = (m[2, 1] - m[1, 2]) / s
-        x = 0.25 * s
-        y = (m[0, 1] + m[1, 0]) / s
-        z = (m[0, 2] + m[2, 0]) / s
-    elif m[1, 1] > m[2, 2]:
-        s = math.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2]) * 2.0
-        w = (m[0, 2] - m[2, 0]) / s
-        x = (m[0, 1] + m[1, 0]) / s
-        y = 0.25 * s
-        z = (m[1, 2] + m[2, 1]) / s
-    else:
-        s = math.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1]) * 2.0
-        w = (m[1, 0] - m[0, 1]) / s
-        x = (m[0, 2] + m[2, 0]) / s
-        y = (m[1, 2] + m[2, 1]) / s
-        z = 0.25 * s
-    values = np.array([x, y, z, w], dtype=float)
-    values /= np.linalg.norm(values)
-    if values[3] < 0.0:
-        values = -values
-    return tuple(float(v) for v in values)
 
 
 # ---------------------------------------------------------------- stereo triangulation

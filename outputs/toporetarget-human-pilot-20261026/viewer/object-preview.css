@@ -1,0 +1,5 @@
+.pipeline-object-canvas{width:100%;height:auto;display:block;aspect-ratio:48/35;background:#101c29;border:1px solid #355363;border-radius:8px;cursor:grab;touch-action:none}
+.pipeline-object-canvas:active{cursor:grabbing}
+.pipeline-object-canvas:focus-visible{outline:2px solid #81ded0;outline-offset:3px}
+.pipeline-object-preview-note{font-size:12px;line-height:1.5;color:#a9c5d6;margin:8px 0}
+.pipeline-object-reset{font-size:12px;padding:4px 9px}

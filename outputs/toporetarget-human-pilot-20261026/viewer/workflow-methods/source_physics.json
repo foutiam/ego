@@ -1,0 +1,9 @@
+{
+  "node": "source_physics",
+  "inputs": ["recording", "images", "touch", "model", "support", "camera", "objectTrack", "object30", "handPose", "hand30"],
+  "outputs": ["sourceMotion"],
+  "methods": {
+    "source04_abc": {"label": "ABC · 手物交互重建", "channel": "published", "mode": "compute", "inputs": ["object30", "hand30"], "optionalInputs": ["images", "model", "support", "camera"], "outputs": ["sourceMotion"]},
+    "object_event_source_fidelity_stable_tactile_event_placement": {"label": "动力学扶正与放置", "channel": "published", "mode": "compute", "inputs": ["object30", "hand30"], "optionalInputs": ["images", "model", "support", "camera"], "outputs": ["sourceMotion"]}
+  }
+}

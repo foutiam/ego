@@ -1,0 +1,10 @@
+{
+  "node": "improve",
+  "inputs": ["targetMotion", "targetObject", "targetScene"],
+  "outputs": ["variantMotion"],
+  "methods": {
+    "R0": {"label": "目标动作回放", "channel": "published", "mode": "compute", "inputs": ["targetMotion", "targetObject", "targetScene"], "outputs": ["variantMotion"]},
+    "contact": {"label": "有界接触修正", "channel": "testing", "mode": "compute", "inputs": ["targetMotion", "targetObject", "targetScene"], "outputs": ["variantMotion"]},
+    "cem": {"label": "有界物理搜索", "channel": "testing", "mode": "compute", "inputs": ["targetMotion", "targetObject", "targetScene"], "outputs": ["variantMotion"]}
+  }
+}

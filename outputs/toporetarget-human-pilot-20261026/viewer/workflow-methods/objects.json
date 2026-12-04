@@ -1,0 +1,8 @@
+{
+  "node": "objects",
+  "inputs": ["recording", "model"],
+  "outputs": ["targetObject"],
+  "methods": {
+    "pipeline_object_config": {"label": "配置交互物体", "channel": "published", "mode": "configure", "inputs": ["model"], "outputs": ["targetObject"]}
+  }
+}

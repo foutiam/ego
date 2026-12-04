@@ -1,0 +1,1 @@
+window.EGO_PIPELINE_DATA={"schema":"ego-pipeline-workbench-v2","clips":{},"physics":{},"retargets":{},"completionPlans":{},"scenes":[],"nativeSceneExecutions":{},"objects":[],"pipelineRuns":{},"latestPipelineBatches":{}};

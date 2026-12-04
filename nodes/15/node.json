@@ -1,0 +1,57 @@
+{
+  "id": "15",
+  "title": "物体模型（1.5）",
+  "inputs": [
+    {
+      "name": "delivery",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-01-delivery.json",
+      "from": "01"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "selectedModel",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-015-object-model.json"
+    },
+    {
+      "name": "reconstruction",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/015-reconstruct"
+    },
+    {
+      "name": "reconstructionReceipt",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-015-reconstruction.json"
+    }
+  ],
+  "entry": "nodes/15/entry.py",
+  "env": "ego-recon",
+  "defaultCompute": "local",
+  "remoteCapable": false,
+  "gpu": {
+    "required": true,
+    "minMemGB": 0,
+    "requiredFor": [
+      "point2pose_reconstruction"
+    ]
+  },
+  "status": "active",
+  "methods": [
+    "model_library_selection",
+    "point2pose_reconstruction"
+  ],
+  "source": {
+    "options": {
+      "06-model": {
+        "desc": "使用数据工作区的 06 模型库",
+        "requires": [
+          "06"
+        ],
+        "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/objects07/library.json"
+      },
+      "15-output": {
+        "desc": "使用 1.5 片段重建输出",
+        "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/015-reconstruct"
+      }
+    },
+    "default": "15-output"
+  }
+}

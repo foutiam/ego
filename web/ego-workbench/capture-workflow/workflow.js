@@ -19,6 +19,7 @@ let input = null;
 let frameIndex = -1;
 let revision = 0;
 let animation = null;
+let publications = new Map(), publicationTimer = null;
 
 async function read(path) {
   const response = await fetch(path, {cache:'no-store'});
@@ -111,6 +112,22 @@ function clear() {
   recording.setClip(null);
 }
 
+function showPublication(clip, base) {
+  clearTimeout(publicationTimer);
+  if (picker.value !== clip || !input) return;
+  const job = publications.get(clip);
+  const pending = ['queued','running'].includes(job?.state);
+  status.textContent = [base, job?.phase, Number.isFinite(job?.seconds) ? job.seconds.toFixed(1)+' s' : ''].filter(Boolean).join(' · ');
+  status.title = [job?.reason, ...(job?.stages || []).map(row => row.name + ' ' + row.seconds.toFixed(2) + ' s')].filter(Boolean).join(' · ');
+  if(pending)publicationTimer=setTimeout(async()=>{
+    try{
+      const {clips}=await read('/workflow/api/catalog');
+      publications = new Map(clips.map(row => [row.clip,row.publication]));
+    }catch{ /* Keep polling a registered clip after a temporary service interruption. */ }
+    if(picker.value===clip)showPublication(clip,base);
+  },1500);
+}
+
 async function openClip() {
   const version = ++revision;
   clear();
@@ -123,9 +140,9 @@ async function openClip() {
     slider.max = input.frames.length - 1;
     slider.disabled = play.disabled = input.frames.length < 2;
     element('preview').hidden = false;
-    status.textContent = input.ref.recordingId + ' · '
+    showPublication(input.ref.clip, input.ref.recordingId + ' · '
       + (input.cameraAnchor === 'cam0_qr_clock' ? '二维码对时' : '主机接收时间')
-      + (input.tactileTiming?.status === 'applied' ? ' · 触觉已校准' : '');
+      + (input.tactileTiming?.status === 'applied' ? ' · 触觉已校准' : ''));
     const clip = {ref:input.ref, start:input.startS, end:input.endS};
     tactile.setClip(clip);
     events.setClip(clip);
@@ -148,6 +165,7 @@ async function refresh() {
   try {
     const {clips} = await read('/workflow/api/catalog');
     if (version !== revision) return;
+    publications = new Map(clips.map(row => [row.clip, row.publication]));
     picker.replaceChildren(...clips.map(clip => new Option(
       [clip.segmentId, clip.label, clip.recordingId].filter(Boolean).join(' · '), clip.clip)));
     picker.disabled = !clips.length;

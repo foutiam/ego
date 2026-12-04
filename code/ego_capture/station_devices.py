@@ -1,7 +1,7 @@
 """Capture-station device stack with session-scoped counting semantics.
 
 Provenance: the serial/decode/pose/session logic is the read-only
-``visuotactile`` package from ``D:/diss/prj/code`` (content reuse is allowed
+``visuotactile`` package from ``code`` (content reuse is allowed
 per AGENTS.md; the old checkout itself is never modified). This file adds
 ONLY the counting fix found in the 2026-09-15 audit of session
 20260915-222256-5ef746:

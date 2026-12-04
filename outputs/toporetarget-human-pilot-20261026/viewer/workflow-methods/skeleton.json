@@ -1,0 +1,255 @@
+{
+  "node": "skeleton",
+  "inputs": [
+    "recording",
+    "images",
+    "handSamples",
+    "touch",
+    "camera",
+    "touchMap"
+  ],
+  "outputs": [
+    "handPose",
+    "hand30",
+    "contact30",
+    "touchAtlas",
+    "handMano30"
+  ],
+  "methods": {
+    "human_sdk": {
+      "legacy": true,
+      "label": "原始 SDK 手形",
+      "channel": "published",
+      "mode": "recorded",
+      "inputs": [
+        "handSamples"
+      ],
+      "outputs": [
+        "handPose",
+        "hand30"
+      ],
+      "role": "legacy",
+      "hidden": true,
+      "note": "旧条目（8 Hz 原始记录，读 01 录制原样）。与「原始 SDK 手型（30 Hz）」重复，2026-11-30 起不在方法列表中显示；登记保留，旧结果仍可读，机械手对照的原始 SDK 输入仍用它。"
+    },
+    "human_emf": {
+      "ramGb": 2,
+      "timeoutS": 540,
+      "outputHz": 30,
+      "segPointer": "manifest-03-human_emf-30hz.json",
+      "label": "EMF＋固定骨长手形",
+      "channel": "published",
+      "mode": "compute",
+      "inputs": [
+        "handSamples"
+      ],
+      "outputs": [
+        "handPose",
+        "hand30"
+      ],
+      "segRunner": "hand03_segment",
+      "role": "selectable"
+    },
+    "human_emf_contact_8hz": {
+      "legacy": true,
+      "label": "EMF＋接触微调（8 Hz 对照）",
+      "channel": "testing",
+      "mode": "compute",
+      "inputs": [
+        "handSamples",
+        "touch"
+      ],
+      "outputs": [
+        "handPose"
+      ],
+      "hidden": true,
+      "role": "legacy"
+    },
+    "human_emf_clean_v2": {
+      "ramGb": 2,
+      "timeoutS": 600,
+      "pointer": "manifest-03-human_emf_clean_v2-30hz.json",
+      "outputHz": 30,
+      "label": "03 清洗手形",
+      "channel": "testing",
+      "mode": "derived",
+      "note": "在 EMF 手形上修补 EMF 坏帧（保持骨长）、按 01 交付的腕部位姿补腕（插值／保持，带置信度）、触觉滞回与最短时长判定接触；历史片段随 EMF 30 Hz 计算生成，自采录制在同录制感知中计算。",
+      "inputs": [
+        "handSamples",
+        "touch"
+      ],
+      "optionalInputs": [
+        "camera",
+        "touchMap"
+      ],
+      "outputs": [
+        "handPose",
+        "hand30"
+      ],
+      "segRunner": "hand03_segment",
+      "role": "legacy"
+    },
+    "human_emf_clean_v3": {
+      "ramGb": 2,
+      "timeoutS": 600,
+      "outputHz": 30,
+      "segPointer": "manifest-03-human_emf_clean_v3-30hz.json",
+      "label": "03 清洗手形 v3（关节角＋解剖限位）",
+      "channel": "published",
+      "mode": "compute",
+      "note": "在 clean_v2 上逐帧计算有符号分自由度关节角（每指 6 个，屈曲朝掌心为正，dof_joint_index 给出每个角作用的关节），按解剖限位夹紧（接触时放宽 DIP／拇指 IP 下限），投影到骨长固定的手模型；投影残差 >15 mm 的手指按缺失、在关节角空间插值（片段两端保持）。不覆盖 clean_v2。",
+      "inputs": [
+        "handSamples",
+        "touch"
+      ],
+      "optionalInputs": [
+        "camera",
+        "touchMap"
+      ],
+      "outputs": [
+        "handPose",
+        "hand30"
+      ],
+      "segRunner": "hand03_segment",
+      "role": "selectable"
+    },
+    "human_emf_tip_ik": {
+      "ramGb": 2,
+      "outputHz": 30,
+      "segPointer": "manifest-03-human_emf_tip_ik-30hz.json",
+      "label": "03 EMF 指尖 IK（四元数＋指尖偏移＋关节限位）",
+      "channel": "published",
+      "mode": "compute",
+      "note": "EMF 层改用传感器位置＋四元数＋厂商标定的传感器到指尖偏移得到指尖目标和末节方向，在 clean_v3 的关节角模型和解剖限位内做 IK（接触时放宽 DIP）；腕、触觉接触沿用 clean_v2。不覆盖 clean_v2 / v3。 正式发布，03 默认手型（2026-11-30）。",
+      "inputs": [
+        "handSamples",
+        "touch",
+        "handSamples.wristSigma",
+        "handSamples.fusedWrists"
+      ],
+      "optionalInputs": [
+        "camera",
+        "touchMap"
+      ],
+      "outputs": [
+        "handPose",
+        "hand30"
+      ],
+      "segRunner": "hand03_segment",
+      "role": "selectable"
+    },
+    "human_rgbd_landmarks": {
+      "legacy": true,
+      "label": "RGB-D 手部关键点",
+      "channel": "published",
+      "mode": "compute",
+      "inputs": [
+        "images"
+      ],
+      "outputs": [
+        "handPose"
+      ],
+      "role": "legacy"
+    },
+    "human_sdk_raw30": {
+      "ramGb": 1,
+      "outputHz": 30,
+      "segPointer": "manifest-03-human_sdk_raw30-30hz.json",
+      "label": "原始 SDK 手型（30 Hz）",
+      "channel": "published",
+      "mode": "compute",
+      "note": "录制的 OpenXR SDK 腕局部关节原样使用（不经 EMF、FABRIK 或清洗），按 01 交付的腕位姿（腕标签×标定档案）放入世界系；每个 30 Hz 帧取其前 0.1 s 内最新的 SDK 包，缺腕位姿或 SDK 包的帧保持缺失。",
+      "inputs": [
+        "handSamples"
+      ],
+      "outputs": [
+        "handPose",
+        "hand30"
+      ],
+      "segRunner": "hand03_segment",
+      "role": "selectable"
+    },
+    "hand03_touch_fast": {
+      "ramGb": 1,
+      "outputHz": 30,
+      "segPointer": "manifest-03-hand03_touch_fast-30hz.json",
+      "label": "03 触觉接触（touch_fast，02 / 04 读接触）",
+      "channel": "published",
+      "mode": "compute",
+      "note": "必算层，不是可选手型：只读 01 原始触觉（touch.cells 每次接收的全部 23×20 格，touch.cells30 交叉核对）和 01 手套触觉映射＋W（分块），静息底值取整条录制静息。接触规则 threshold-v4（2026-11-30 起默认，只用触觉的驱动块）：各块相对自身接触前水平上升 ≥ max(3σ, 8 counts) 才参与；干净块定起止，松开后停在新平台的偏移块只放宽不确定窗口；只有偏移块时标 −1。输出 5 指＋掌面＋40 触觉块的三态接触（1 确定接触 / 0 确定无 / −1 不确定，下游只把 1/0 当硬约束）、置信度、起止区间和逐格 cell_counts。不依赖手型拟合，不用弯曲角。",
+      "inputs": [
+        "touch"
+      ],
+      "optionalInputs": [
+        "touchMap"
+      ],
+      "outputs": [
+        "contact30"
+      ],
+      "segRunner": "hand03_segment",
+      "layerOrder": 2,
+      "role": "prerequisite",
+      "consumes": [
+        "01:touch.cells",
+        "01:touch.cells30",
+        "01:touchMap",
+        "01:touchWeights"
+      ]
+    },
+    "hand03_touch_atlas": {
+      "ramGb": 1,
+      "outputHz": null,
+      "static": true,
+      "segPointer": "manifest-03-hand03_touch_atlas.json",
+      "label": "03 触觉静态映射（touchAtlas）",
+      "channel": "published",
+      "mode": "compute",
+      "note": "必算层，不随帧变：手套 23×20 每格对应到 01 映射的区域与 40 个触觉块，以及在 01 的 MANO 手网格（capture-station/calibration/hand-mesh）上的面、面积占比、质心和法向（按 01 的 W）。用于检查与显示，不是传感器到皮肤的米制标定。",
+      "inputs": [],
+      "optionalInputs": [
+        "touchMap"
+      ],
+      "outputs": [
+        "touchAtlas"
+      ],
+      "segRunner": "hand03_segment",
+      "layerOrder": 1,
+      "role": "prerequisite",
+      "consumes": [
+        "01:touchMap",
+        "01:touchWeights",
+        "01:handMesh"
+      ]
+    },
+    "human_mano_pose": {
+      "ramGb": 2,
+      "outputHz": 30,
+      "segPointer": "manifest-03-human_mano_pose-30hz.json",
+      "label": "03 MANO 手（由 tip_ik 拟合，02 / 04 共用）",
+      "channel": "published",
+      "mode": "compute",
+      "note": "必算层（由默认手型 tip_ik 派生），02 / 04 读手面与触觉块位置：把 tip_ik 关节换算成 MANO 关节转角（映射的 hand 选官方 MANO 左 / 右，每段统一尺度），蒙皮得到每帧 MANO 手面；40 个触觉块按 01 的 W 落在 MANO 面上的每帧位置与法向；每帧每指拟合残差；校验 MANO 面与 W 所用网格为同一套（sha），不一致拒绝发布。",
+      "inputs": [
+        "handSamples"
+      ],
+      "optionalInputs": [
+        "touchMap"
+      ],
+      "outputs": [
+        "handMano30"
+      ],
+      "consumes": [
+        "03:human_emf_tip_ik/hand30",
+        "01:touchMap",
+        "01:touchWeights"
+      ],
+      "segDependsOn": [
+        "human_emf_tip_ik"
+      ],
+      "schema": "ego-03-hand-mano-30hz-v1",
+      "segRunner": "hand03_segment",
+      "layerOrder": 3,
+      "role": "prerequisite"
+    }
+  }
+}

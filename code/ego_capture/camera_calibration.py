@@ -19,7 +19,7 @@ Evidence, per item, from the real pilot session `20260915-222256-5ef746`
   -> parent `cam0`, child `cam1`, `|t| = 0.062047257 m`, byte-identical except the
   timestamp across the session.
 - camera identity: stream-1 handshake -> `GILABS-ZJE0qSnG`, firmware `1.0.2`,
-  hardware `audio_ego_v3`, serial `4ee9fe65efdf4f3e`, role `ego`.
+  hardware `audio_ego_v3`, serial `<device-serial>`, role `ego`.
 
 What this module refuses to do
 ------------------------------

@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from . import ego_head_world, fiducial_registration, marker_layout, world_frame, wrist_graph, wrist_profiles
+from . import ego_head_world, fiducial_registration, head_stereo_profiles, marker_layout, world_frame, wrist_graph, wrist_profiles
 from .hand_openxr_tracking import FisheyeCamera, StereoGeometry, project_points
 from .live_alignment import _frame, _matrix
 from .world_space import pair_skeleton
@@ -56,7 +56,21 @@ def select_layout(root, profile_id):
     return 'left', layout, wrist_profiles.canonical_sha256(layout), None
 
 
-def normalized_cameras(reported, transforms, identity):
+def live_head_stereo(identity):
+    serial = (identity or {}).get('serial')
+    if not serial:
+        return None
+    try:
+        return head_stereo_profiles.latest(str(serial))
+    except (OSError, KeyError, ValueError) as error:
+        raise ValueError(f'无法读取当前头戴双目标定档：{error}') from error
+
+
+def normalized_cameras(reported, transforms, identity, head_stereo=None):
+    if head_stereo is not None:
+        resolved = head_stereo_profiles.apply_profile(
+            dict(reported=reported, reported_transforms=transforms, camera_identity=identity), head_stereo)
+        reported, transforms = resolved['reported'], resolved['reported_transforms']
     profile = ego_head_world.device_profile(reported, transforms, identity)
     stereo = np.asarray(profile['T_cam0_from_cam1'])
     calibration = dict(
@@ -293,13 +307,27 @@ def editor_preview(app, side, saved, edited, idx, *, full_scan=False, align_refe
             alignment['reason'] = str(error)
         return dict(alignment=alignment)
     left, right = frame['pair']
+    head_stereo = live_head_stereo(frame['identity'])
+    camera_calibration = dict(source='factory_reported')
+    calibration = frame.get('calibration')
+    if head_stereo is not None:
+        # Cached world poses and detections may have used factory optics. Reuse the
+        # pixels, but solve and draw wrist poses with the current station profile.
+        _, calibration = normalized_cameras(frame['reported'], frame['transforms'], frame['identity'], head_stereo)
+        camera_calibration = dict(source='station_profile', version=head_stereo['version'], sha256=head_stereo['sha256'])
     if watch is not None:
         cursor = dict(generation=frame['generation'], deviceNs=str(left['device_ns']))
+        if head_stereo is not None:
+            cursor['headStereoSha256'] = head_stereo['sha256']
         after = watch['after']
-        if after is not None and after['generation'] != cursor['generation']:
-            return dict(alignment=dict(state='camera_changed'))
+        if after is not None:
+            if after['generation'] != cursor['generation']:
+                return dict(alignment=dict(state='camera_changed'))
+            if after.get('headStereoSha256') != cursor.get('headStereoSha256'):
+                return dict(alignment=dict(state='calibration_changed'))
         if (after is None and not position) or (after and int(cursor['deviceNs']) <= int(after['deviceNs'])):
-            return dict(alignment=dict(state='waiting_frame'), cursor=after or cursor)
+            return dict(alignment=dict(state='waiting_frame'), cursor=after or cursor,
+                        cameraCalibration=camera_calibration)
     raw = left['rgb']
     grays = frame.get('grays')
     if not grays:
@@ -315,13 +343,13 @@ def editor_preview(app, side, saved, edited, idx, *, full_scan=False, align_refe
     seen = [Counter(tag['id'] for tag in eye) for eye in tags]
     duplicates = {idx for eye in seen for idx, count in eye.items() if count > 1}
     unique = [[tag for tag in eye if tag['id'] not in duplicates] for eye in tags]
-    lens = next((c for c in frame['reported'].values() if c.get('frame_id') == 'cam0'), None)
-    calibration = frame.get('calibration')
     if right is not None and calibration is None:
         try:
             _, calibration = normalized_cameras(frame['reported'], frame['transforms'], frame['identity'])
         except (KeyError, ValueError):
             pass
+    lenses = calibration['reported'] if calibration is not None else frame['reported']
+    lens = next((c for c in lenses.values() if c.get('frame_id') == 'cam0'), None)
     stereo_ready = right is not None and bool(calibration and calibration.get('reported_transforms'))
     cal = calibration if stereo_ready else dict(reported={'/ego/camera/0/intrinsics': lens or {}})
 
@@ -408,6 +436,7 @@ def editor_preview(app, side, saved, edited, idx, *, full_scan=False, align_refe
                   status=selected.get('status', 'no_tag'), eye=selected.get('poseEye'), markerId=idx, side=side,
                   deviceNs=str(left['device_ns']), cameraGeneration=frame.get('generation'),
                   paired=right is not None, stereoReady=stereo_ready, lensReady=bool(lens),
+                  cameraCalibration=camera_calibration,
                   markers=checks, pairs=pairs, origin=frame.get('origin'), anchor=frame.get('anchor'),
                   thresholds=dict(mm=marker_layout.AGREEMENT_TRANSLATION_M * 1000, deg=marker_layout.AGREEMENT_ROTATION_DEG),
                   detections=[dict(idx=tag['id'], corners=(np.asarray(tag['corners_px']) *
@@ -523,7 +552,8 @@ def measured_sample(app, side, layout, signature, ids):
         history = [list(h) for h in devices.world_camera_history]
         intrinsics, transforms, identity = deepcopy((devices.calibration, devices.transforms, devices.identity))
     a, b = ego_head_world.select_pair(history, generation, time.monotonic_ns())
-    profile, calibration = normalized_cameras(intrinsics, transforms, identity)
+    head_stereo = live_head_stereo(identity)
+    profile, calibration = normalized_cameras(intrinsics, transforms, identity, head_stereo)
     left, right = (cv2.cvtColor(row['rgb'], cv2.COLOR_RGB2GRAY) for row in (a, b))
     selected = dict(layout, markers=[row for row in layout['markers'] if row['idx'] in ids])
     observations_by_eye = [fiducial_registration.detect_marker(gray, refine=True) for gray in (left, right)]
@@ -541,7 +571,8 @@ def measured_sample(app, side, layout, signature, ids):
     with devices.lock:
         if devices.session or generation != devices.serial_generation['camera']:
             raise ValueError('录制或设备状态已变化，请重新采样')
-    return dict(deviceNs=str(a['device_ns']), camera=profile['calibration_id'], generation=generation,
+    camera_id = head_stereo['sha256'] if head_stereo is not None else profile['calibration_id']
+    return dict(deviceNs=str(a['device_ns']), camera=camera_id, generation=generation,
                 layout=signature, ids=ids, reference=observations[ids[0]], target=observations[ids[1]])
 
 
@@ -632,7 +663,11 @@ def handle(app, data):
             return editor_preview(app, side, rows, draft, idx, full_scan=True,
                                   watch=dict(after=exposure_cursor(data.get('after'))), graph=True,
                                   include_image=data.get('image', True) is not False)
-        mounts, report = wrist_graph.fit(draft, idx, data.get('relations'))
+        with app.devices.lock:
+            camera_identity = dict(app.devices.identity or {})
+        head_stereo = live_head_stereo(camera_identity)
+        head_stereo_sha = head_stereo['sha256'] if head_stereo is not None else None
+        mounts, report = wrist_graph.fit(draft, idx, data.get('relations'), head_stereo_sha=head_stereo_sha)
         report['suggestions'] = [values_from_mount(tag, draft[tag]['side_m'], matrix)
                                  for tag, matrix in mounts.items() if tag != idx]
         return report

@@ -1,6 +1,9 @@
 """Replay only EXO assets registered to the selected recording."""
 
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 from bisect import bisect_left
 import csv
@@ -23,7 +26,7 @@ from ego_capture.live_exo import ROLES
 from visuotactile.pipeline import read_json
 
 
-_IMPORTED_ASSET = re.compile(r'exo-[0-9a-f]{12}/[0-9]+\.(?:mp4|mov|m4v)', re.I)
+_IMPORTED_ASSET = re.compile(r'exo-[0-9a-f]{12}/[0-9]+\.(?:mp4|mov|m4v|webm)', re.I)
 _MIRRORED_LIVE = re.compile(r'本次录制 · (exo[1-3])-live\.mp4')
 _CLOCK_SCHEMA = 'ego-qr-clock-v1'
 _REVIEW_CLOCK = 'recording_computer_monotonic_seconds'
@@ -141,7 +144,7 @@ class ReviewExo:
         self.file_identity = _file_identity(self.path)
         self.dimensions = _video_metadata(*self.file_identity)
         _, size, mtime = self.file_identity
-        key = f'{self.folder.name}/{self.id}/{self.path.relative_to(self.folder)}/{size}/{mtime}'
+        key = f'{self.folder.name}/{self.id}/{_data_root.rel(self.path, self.folder)}/{size}/{mtime}'
         self.version = sha256(key.encode()).hexdigest()[:20]
 
     def url(self, kind):

@@ -1,0 +1,2 @@
+window.EGO_OBJECT_PRIORS = {};
+window.EGO_OBJECT_PHYSICS_PRIORS = {};

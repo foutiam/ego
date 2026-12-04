@@ -738,7 +738,7 @@ def session_assets(folder):
                       if camera.get(key))
     verified = []
     for relative in sorted(assets):
-        if not isinstance(relative,str) or not re.fullmatch(r'exo-[0-9a-f]{12}/[a-zA-Z0-9_-]+[.](mp4|mov|m4v|json|jsonl)',relative):
+        if not isinstance(relative,str) or not re.fullmatch(r'exo-[0-9a-f]{12}/[a-zA-Z0-9_-]+[.](mp4|mov|m4v|webm|json|jsonl)',relative):
             raise ValueError('EXO 资产路径格式无效')
         asset = folder / relative
         if asset != asset.resolve() or not asset.is_file():

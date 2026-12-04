@@ -1,4 +1,5 @@
 (() => {
+  const dialog = $('calibContact');
   const parts = [...$('contactReviewParts').querySelectorAll('input')];
   const currentPart = () => parts.find(input => input.checked).value;
   const cameraSelect = $('contactReviewCamera');
@@ -11,6 +12,7 @@
   let generation = 0;
   let data = null;
   let identity = '';
+  let sessionId = '';
   let enabledForSession = false;
   let saving = false;
   let touchMarked = false;
@@ -181,9 +183,9 @@
   }
 
   async function load({force = false, completedSession = null} = {}) {
-    if ($('intake').hidden || $('calibContact').hidden) return;
+    if (!dialog.open) return;
     $('retryContactPreview').hidden = true;
-    const id = $('calibSyncSession').value;
+    const id = sessionId;
     const part = currentPart();
     const cam = cameraSelect.value || 'cam0';
     const key = [id, part, cam].join('|');
@@ -203,8 +205,11 @@
     try {
       const result = await api('/api/contact-calibration?' + new URLSearchParams({id,part,cam}));
       if (token !== generation) return;
+      if (result.posthoc) {
+        showStatus('这条录制没有任务前后的校准画面。');
+        return;
+      }
       data = result;
-      showPosthoc(Boolean(data.posthoc), data.windows?.[part]);
       const cameras = data.cameras || ['cam0','cam1'];
       cameraSelect.replaceChildren(...cameras.map(role => new Option(cameraNames[role], role)));
       cameraSelect.value = cameras.includes(cam) ? cam : cameras[0];
@@ -246,7 +251,7 @@
 
   async function save(action) {
     if (saving || !enabledForSession) return;
-    const session_id = $('calibSyncSession').value;
+    const session_id = sessionId;
     const part = currentPart();
     const payload = {session_id, part, action};
     if (action === 'confirm') {
@@ -260,7 +265,7 @@
     try {
       const result = await post('/api/contact-calibration/review', payload);
       let refresh;
-      if ($('calibSyncSession').value === session_id && currentPart() === part) {
+      if (dialog.open && sessionId === session_id && currentPart() === part) {
         const afterStatus = data?.checks?.after?.status;
         if (part === 'before' && ['pair_confirmed', 'skipped'].includes(result.status) &&
             !['pair_confirmed', 'skipped'].includes(afterStatus)) {
@@ -279,34 +284,7 @@
     }
   }
 
-  // 事后校准 (recordings without task-boundary calibration): two chosen contact moments instead of before/after.
-  const partLabels = {before: ['任务前', '第一处'], after: ['任务后', '第二处']};
-  function showPosthoc(posthoc, window) {
-    $('contactPosthoc').hidden = !posthoc;
-    $('contactReviewTitle').textContent = posthoc ? '视触复核 · 事后校准' : '视触复核';
-    for (const input of parts) {
-      const span = input.parentElement.querySelector('span');
-      if (span?.firstChild) span.firstChild.textContent = partLabels[input.value][posthoc ? 1 : 0];
-    }
-    if (posthoc && window) $('contactPosthocTime').value = ((window[0] + window[1]) / 2).toFixed(1);
-  }
-  $('contactPosthocPrepare').onclick = async () => {
-    const session_id = $('calibSyncSession').value, center = Number($('contactPosthocTime').value);
-    if (!session_id || !Number.isFinite(center)) { showStatus('请输入这一处接触的大致时刻（秒）'); return; }
-    const button = $('contactPosthocPrepare');
-    button.disabled = true;
-    showStatus('正在解码这一处前后 1 秒的双目画面…');
-    try {
-      await post('/api/contact-calibration/posthoc-window', {session_id, part: currentPart(), center_s: center});
-      await load({force: true});
-    } catch (error) {
-      showStatus(error.message);
-    } finally {
-      button.disabled = false;
-    }
-  };
   window.refreshContactCalibration = (options) => load(options);
-  $('calibSyncSession').addEventListener('change', () => load());
   $('contactReviewParts').onchange = cameraSelect.onchange = () => load();
   frameInput.oninput = showFrame;
   for (const [id, step] of [['contactPreviousFrame', -1], ['contactNextFrame', 1]]) {
@@ -341,20 +319,27 @@
   $('contactSkip').onclick = () => save('skip');
   window.openContactCalibration = async (id, {firstPart = false} = {}) => {
     if (!sessions.some(session => session.session_id === id && session.contact_calibration)) return;
-    setLiveView(false);
-    await chooseSession(id, 'intake');
-    $('calibSyncSession').value = id;
-    if (firstPart) parts[0].checked = true;
+    stopReviewPlayback();
+    if (firstPart || sessionId !== id) parts[0].checked = true;
+    sessionId = id;
+    if (!dialog.open) dialog.showModal();
     $('contactReviewTitle').focus();
     await load();
   };
+  dialog.addEventListener('close', () => {
+    generation++;
+    identity = '';
+    sessionId = '';
+    enabledForSession = false;
+  });
+  $('intakeLegacyContact').onclick = () => window.openContactCalibration(selectedSessionId).catch(error => toast(error.message));
   $('reviewContactCalibration').onclick = () => window.openContactCalibration(reviewSessionId).catch(error => toast(error.message));
 
   $('retryContactPreview').onclick = async () => {
     const button = $('retryContactPreview');
     button.disabled = true;
     try {
-      await post('/api/intake/preview', {session_id:$('calibSyncSession').value});
+      await post('/api/intake/preview', {session_id:sessionId});
       showStatus('正在准备复核画面和触觉…');
       button.hidden = true;
       await pollState();

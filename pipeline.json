@@ -1,0 +1,86 @@
+{
+  "schema": "ego-public-pipeline-v1",
+  "nodes": [
+    {
+      "id": "01",
+      "descriptor": "nodes/01/node.json",
+      "status": "active"
+    },
+    {
+      "id": "02",
+      "descriptor": "nodes/02/node.json",
+      "status": "active"
+    },
+    {
+      "id": "03",
+      "descriptor": "nodes/03/node.json",
+      "status": "active"
+    },
+    {
+      "id": "15",
+      "descriptor": "nodes/15/node.json",
+      "status": "active"
+    },
+    {
+      "id": "04",
+      "descriptor": "nodes/04/node.json",
+      "status": "placeholder"
+    },
+    {
+      "id": "05",
+      "descriptor": "nodes/05/node.json",
+      "status": "placeholder"
+    },
+    {
+      "id": "06",
+      "descriptor": "nodes/06/node.json",
+      "status": "active"
+    }
+  ],
+  "presentationOrder": [
+    "01",
+    "02",
+    "03",
+    "15",
+    "04",
+    "05",
+    "06"
+  ],
+  "edges": [
+    {
+      "source": "01",
+      "target": "02",
+      "port": "clip"
+    },
+    {
+      "source": "01",
+      "target": "03",
+      "port": "clip"
+    },
+    {
+      "source": "01",
+      "target": "15",
+      "port": "clip"
+    },
+    {
+      "source": "03",
+      "target": "02",
+      "port": "hand03_touch_fast",
+      "when": "02-base"
+    },
+    {
+      "source": "06",
+      "target": "15",
+      "port": "libraryModel",
+      "when": "06-model"
+    }
+  ],
+  "modelSource": {
+    "node": "15",
+    "options": [
+      "06-model",
+      "15-output"
+    ],
+    "default": "15-output"
+  }
+}

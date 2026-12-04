@@ -1,0 +1,1 @@
+window.EGO_INTERACTION_EVIDENCE={};

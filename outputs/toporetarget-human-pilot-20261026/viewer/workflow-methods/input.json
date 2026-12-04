@@ -1,0 +1,8 @@
+{
+  "node": "input",
+  "inputs": [],
+  "outputs": ["recording", "images", "handSamples", "touch", "model", "support", "camera"],
+  "methods": {
+    "recorded": {"label": "录制片段", "channel": "published", "mode": "compute", "inputs": [], "outputs": ["recording", "images", "handSamples", "touch", "model", "support", "camera"]}
+  }
+}

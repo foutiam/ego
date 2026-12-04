@@ -135,9 +135,25 @@ def _recorded_calibration(path, size, mtime_ns):
 
 
 def _curve_sources(folder, origin, hand, cells_path, raw_path, signals_path):
-    if cells_path:
+    if cells_path and hand == 'left':
         with np.load(cells_path, allow_pickle=False) as data:
             return data['time_s'], data['cells'], data['valid']
+    if cells_path and hand == 'right' and raw_path:
+        from zipfile import BadZipFile
+        from .glove_cells import SCHEMA, sha256_file
+        try:
+            with np.load(cells_path, allow_pickle=False) as data:
+                summary = json.loads(str(data['summary']))
+                if (summary.get('schema') == SCHEMA and summary.get('side') == hand
+                        and summary.get('sourceSha256') == sha256_file(raw_path)
+                        and summary.get('sourceReadsSha256') == sha256_file(folder / 'glove_right-reads.csv')
+                        and json.loads((folder / 'metadata.json').read_text(encoding='utf-8-sig'))['start_mono_ns'] == origin):
+                    times, cells, valid = data['time_s'], data['cells'], data['valid']
+                    if (times.ndim == 1 and cells.shape == (len(times), 23, 20) and cells.dtype == np.uint8
+                            and valid.shape == times.shape and valid.dtype == bool):
+                        return times, cells, valid
+        except (OSError, EOFError, TypeError, AttributeError, ValueError, KeyError, BadZipFile):
+            pass  # Unusable or stale derived data: the original stream remains authoritative.
     if raw_path:
         from transparent_capture.glove_stream import pressure_series
         series = pressure_series(folder, raw_path.name)
@@ -156,7 +172,8 @@ def _touch_sources(folder, hand):
     paths = ([folder / 'derived/glove_cells.npz', folder / 'glove.bin', folder / 'glove-reads.csv',
               folder / 'derived/glove_signals.npz', folder / 'calibration.json',
               folder / 'derived/touch-baseline-inferred.json'] if hand == 'left'
-             else [None, folder / 'glove_right.bin', folder / 'glove_right-reads.csv', None, None, None])
+             else [folder / 'derived/glove_right_cells.npz', folder / 'glove_right.bin',
+                   folder / 'glove_right-reads.csv', None, None, None])
     sources = []
     for path in paths:
         if path and path.is_file():

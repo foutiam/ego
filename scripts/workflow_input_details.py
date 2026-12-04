@@ -1,4 +1,7 @@
 """Source-bound 01 provenance and EXO playback, shared by both workbenches."""
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[1] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[1] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 from bisect import bisect_left
 from functools import lru_cache
 import math
@@ -65,7 +68,7 @@ def _head_frames(segment, sampling, display):
 def _bound_video(camera, track):
     relative = (camera.get('video') or {}).get('path')
     return (camera.get('present') is True and camera.get('role') == track.id and track.path is not None
-            and isinstance(relative, str) and (ROOT / relative).resolve() == track.path)
+            and isinstance(relative, str) and (_data_root.join(ROOT, relative)).resolve() == track.path)
 
 
 def _bound_matches(camera, pts, grid, tolerance):
@@ -140,7 +143,7 @@ def input_details(segment, app):
     metadata = read(folder / 'metadata.json')
     if metadata.get('session_id') != segment.recording_id:
         raise ValueError('录制资料与当前片段不一致')
-    manifest = _artifact(VIEWER / 'computed' / segment.key / 'manifest-01-delivery.json', ref)
+    manifest = _artifact(_data_root.viewer_data() / 'computed' / segment.key / 'manifest-01-delivery.json', ref)
     qc = _artifact(folder / 'derived/quality.json', {'session_id':segment.recording_id})
     calibration = _artifact(folder / 'calibration.json')
     sampling = manifest.get('sampling') or {}

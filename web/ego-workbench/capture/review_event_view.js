@@ -35,11 +35,12 @@
    return event&&decisions?.[event.id]?.decision==='rejected';
   };
   const grasps=intervals.filter(row=>row.region===graspRegion);
-  const contacts=intervals.filter(row=>row.region==='any_taxel'&&Number.isFinite(row.end_s)&&
-    row.end_s>row.start_s&&!rejected('contact_on',row.region,row.start_s)&&
-    !rejected('contact_off',row.region,row.end_s));
+  const contacts=intervals.filter(row=>row.region==='any_taxel'&&
+    !rejected('contact_on',row.region,row.start_s)&&!rejected('contact_off',row.region,row.end_s));
   const idleLimit = Math.max(0, Math.min(MAX_IDLE_SECONDS, idleSeconds));
   const observations = observedTactileRuns(report.samples || [], report.parameters?.max_gap_s ?? .1);
+  // Contact grouping keeps the reviewed core boundaries. Padding uses full-rate observation coverage.
+  const paddingObservations = Array.isArray(report.observed_tactile_runs) ? report.observed_tactile_runs : observations;
   const activity = intervals.filter(row => row.region === 'any_taxel')
     .map(row => ({start:row.start_s, end:row.end_s ?? row.last_observed_s ?? row.start_s}));
   const episodes=[];
@@ -52,23 +53,87 @@
     Object.assign(prev,{end_s:row.end_s,last_observed_s:row.last_observed_s,gap:true});
    }else episodes.push({...row});
   }
-  const gripping=episodes.filter(row=>Number.isFinite(row.end_s)&&row.end_s>row.start_s);
-  const contactOnly=!gripping.length;
-  const chosen=contactOnly?contacts.filter(row=>row.end_s-row.start_s>=.4&&
-    !grasps.some(grasp=>grasp.start_s<=row.end_s&&(grasp.end_s??grasp.last_observed_s??grasp.start_s)>=row.start_s)):gripping;
-  const cores=chosen.filter(row=>row.start_s<last&&row.end_s>first).map(row=>{
-   const contactStart=contacts.findLast(contact=>contact.start_s<=row.start_s&&contact.end_s>=row.start_s&&
-     row.start_s-contact.start_s<=.9&&!contact.left_censored);
-   const contactEnd=contacts.find(contact=>contact.start_s<=row.end_s&&contact.end_s>=row.end_s&&
-     contact.end_s-row.end_s<=1.2);
-   return {
-    start:Math.max(first,row.start_s),end:Math.min(last,row.end_s),
-    contactStart:contactStart?.start_s ?? row.start_s,
-    contactEnd:contactEnd?.end_s ?? row.end_s,
-    uncertainStart:Boolean(row.left_censored)||row.start_s<first,
-    uncertainEnd:row.end_s>last,gap:Boolean(row.gap),contactOnly
-   };
+  const gripping = episodes.flatMap(row => {
+   if (Number.isFinite(row.end_s) && row.end_s > row.start_s) return [row];
+   // A packet gap or the end of a recording does not establish a release.
+   // Keep sustained co-touch as a candidate with its observed end explicitly marked uncertain.
+   if (Number.isFinite(row.last_observed_s) && row.last_observed_s - row.start_s >= .4)
+    return [{...row, end_s:row.last_observed_s, uncertainEnd:true}];
+   return [];
   });
+  const decision = (kind, region, time) => decisions?.[events.get([kind,region,time].join(':'))?.id]?.decision;
+  const overlap = (a,b) => a.start_s < b.end_s && b.start_s < a.end_s;
+  const contactRuns = [];
+  // Co-touch can drop while the hand is still on the object. Build actions around observed contact first.
+  const maxContactBreak = Math.min(.22, (report.parameters?.grasp_cocontact_hold_s ?? .15) + .025);
+  for (const row of contacts) {
+   const end = row.end_s ?? row.last_observed_s;
+   if (!(end > row.start_s)) continue;
+   const previous = contactRuns.at(-1);
+   const gap = row.start_s - previous?.end_s;
+   const verifiedBoundary = previous && (decision('contact_off',row.region,previous.end_s)==='confirmed' ||
+    decision('contact_on',row.region,row.start_s)==='confirmed');
+   const sharesObservation = gap <= 0 ||
+    observations.some(run => run.start <= previous?.end_s && run.end >= row.start_s);
+   const shortDropout = previous?.uncertainEnd && row.left_censored && gap <= .25;
+   if (previous && !verifiedBoundary && (gap <= maxContactBreak && sharesObservation || shortDropout)) {
+    if (end >= previous.end_s) Object.assign(previous,{end_s:end,uncertainEnd:row.end_s==null});
+    previous.gap ||= Boolean(shortDropout);
+   } else contactRuns.push({...row,end_s:end,uncertainEnd:row.end_s==null});
+  }
+  for (const run of contactRuns) run.contactOnly = !gripping.some(grasp => overlap(run,grasp));
+  const actionRuns = [];
+  for (const [index, run] of contactRuns.entries()) {
+   const following = contactRuns[index+1];
+   if (!(run.end_s-run.start_s >= .4) && run.contactOnly) continue;
+   // A brief isolated approach touch can belong to the following grasp, across a short and known gap.
+   if (run.contactOnly && !run.uncertainEnd && !run.left_censored && run.end_s-run.start_s <= .8 &&
+       following && !following.contactOnly && following.start_s-run.end_s <= .42 &&
+       decision('contact_off',run.region,run.end_s)!=='confirmed' &&
+       decision('contact_on',following.region,following.start_s)!=='confirmed' &&
+       observations.some(obs => obs.start <= run.end_s && obs.end >= following.start_s)) {
+    following.start_s = run.start_s;
+    continue;
+   }
+   actionRuns.push(run);
+  }
+  const peaks = (start,end) => (report.samples || [])
+   .filter(sample => sample.known && start <= sample.t_s && sample.t_s <= end && Number.isFinite(sample.peak))
+   .map(sample => sample.peak);
+  const median = values => (values.sort((a,b) => a-b)[Math.floor(values.length/2)] ?? NaN);
+  const contactActions = actionRuns.flatMap(run => {
+   const spans = [];
+   const evidence = gripping.filter(grasp => overlap(grasp,run));
+   let start = run.start_s, idleFrom = null;
+   for (let i=1; i<evidence.length; i++) {
+    const before=evidence[i-1], after=evidence[i], lo=before.end_s, hi=after.start_s;
+    const gap = hi-lo;
+    if (gap < .35 || lo <= start || hi >= run.end_s) continue;
+    const observed = observations.reduce((duration,obs) =>
+     duration + Math.max(0,Math.min(hi,obs.end)-Math.max(lo,obs.start)),0);
+    if (observed < .75 * gap) continue;
+    const rest = peaks(lo,hi);
+    const support = Math.min(median(peaks(before.start_s,lo)),median(peaks(hi,after.end_s)));
+    // Short unloading has to be deeper before it can distinguish separate actions.
+    if (rest.length < 3 || !(median(rest) < (gap >= .75 ? .45 : .22) * support)) continue;
+    spans.push({...run,start_s:start,end_s:lo,left_censored:start===run.start_s && run.left_censored,
+     uncertainEnd:false,inferredBoundary:true,idleFrom,idleUntil:hi});
+    start=hi;
+    idleFrom=lo;
+   }
+   spans.push({...run,start_s:start,left_censored:start===run.start_s && run.left_censored,
+    inferredBoundary:start!==run.start_s,idleFrom});
+   return spans;
+  });
+  const chosen = [...contactActions,...gripping.filter(grasp => !contactActions.some(run => overlap(grasp,run)))]
+   .sort((a,b) => a.start_s-b.start_s);
+  const cores = chosen.filter(row => row.start_s < last && row.end_s > first).map(row => ({
+   start:Math.max(first,row.start_s),end:Math.min(last,row.end_s),
+   contactStart:row.start_s,contactEnd:row.end_s,
+   uncertainStart:Boolean(row.left_censored)||row.start_s<first,
+   uncertainEnd:Boolean(row.uncertainEnd)||row.end_s>last,gap:Boolean(row.gap),contactOnly:Boolean(row.contactOnly),
+   inferredBoundary:Boolean(row.inferredBoundary),idleFrom:row.idleFrom,idleUntil:row.idleUntil
+  }));
   const round = time => Number(time.toFixed(6));
   const actions = cores.map((core, index) => {
    const previous = cores[index-1], next = cores[index+1];
@@ -88,12 +153,11 @@
    const previous = actions[index-1], next = actions[index+1];
    const left = previous ? (previous.actionEnd + start)/2 : first;
    const right = next ? (end + next.actionStart)/2 : last;
-   const startRun = observations.find(run => run.start <= start && run.end >= start);
-   const endRun = observations.find(run => run.start <= end && run.end >= end);
-   const previousContact = activity.findLast(row => row.start < start)?.end ?? first;
-   const nextContact = activity.find(row => row.end > end)?.start ?? last;
-   const startS = Math.min(start, Math.max(left, start - idleLimit, startRun?.start ?? start, previousContact));
-   const endS = Math.max(end, Math.min(right, end + idleLimit, endRun?.end ?? end, nextContact));
+   const observedAt = time => paddingObservations.find(run => run.start <= time + 1e-6 && run.end >= time - 1e-6);
+   const previousContact = action.idleFrom ?? activity.findLast(row => row.start < start - 1e-6)?.end ?? first;
+   const nextContact = action.idleUntil ?? activity.find(row => row.end > end + 1e-6)?.start ?? last;
+   const startS = Math.min(start, Math.max(left, start - idleLimit, observedAt(start)?.start ?? start, previousContact));
+   const endS = action.uncertainEnd ? end : Math.max(end, Math.min(right, end + idleLimit, observedAt(end)?.end ?? end, nextContact));
    return {...action, startS:round(startS), endS:round(endS)};
   }).filter(row=>row.endS>row.startS);
  }
@@ -110,8 +174,9 @@
    if (previous && joins.has(suggestionBoundary(previous.members.at(-1), proposal))) {
     const existing = previous.proposal;
     previous.members.push(proposal);
-    previous.proposal = {...existing, end:proposal.end, endS:proposal.endS,
+    previous.proposal = {...existing, end:proposal.end, actionEnd:proposal.actionEnd, endS:proposal.endS,
       uncertainEnd:proposal.uncertainEnd, gap:existing.gap || proposal.gap,
+      inferredBoundary:existing.inferredBoundary || proposal.inferredBoundary,
       contactOnly:existing.contactOnly && proposal.contactOnly};
    } else groups.push({proposal,index,members:[proposal]});
   }
@@ -168,28 +233,28 @@
    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
    try{const response=await window.fetch('/ego-capture'+path,{cache:'no-store',signal:controller.signal,...(data?{method:'POST',headers:{'Content-Type':'application/json','X-Capture-Token':this.token},body:JSON.stringify(data)}:{})});const value=await response.json();if(!response.ok)throw Error(value.error||'录制服务不可用');return value;}finally{clearTimeout(timer);}
   }
-  async select(sid,{ensure=!this.loadSaved}={}){
-   if(!sid)return;if(this.sid!==sid){this.range=null;this.page=0;}this.sid=sid;const generation=++this.generation;clearTimeout(this.timer);this.report=null;this.review={};this.list.replaceChildren();this.pager.hidden=true;this.draw();this.loading=true;this.progress.hidden=false;this.progress.removeAttribute('value');this.status.textContent='正在检查已保存的触觉数据…';
+  async select(sid,{ensure=!this.loadSaved,hand=this.hand||'left'}={}){
+   if(!sid)return;if(this.sid!==sid||this.hand!==hand){this.range=null;this.page=0;}this.sid=sid;this.hand=hand;const generation=++this.generation;clearTimeout(this.timer);this.report=null;this.review={};this.list.replaceChildren();this.pager.hidden=true;this.draw();this.loading=true;this.progress.hidden=false;this.progress.removeAttribute('value');this.status.textContent='正在检查已保存的触觉数据…';
    this.offlineSnapshot=false;
    if(this.evidence)this.evidence.hidden=true;
    this.onEvidence?.(sid,null,{});
    const cached=this.cachedState?.(sid);
-   if(cached?.report?.session===sid){
+   if(cached?.report?.session===sid&&(cached.report.hand||'left')===hand){
     this.report=cached.report;this.review=cached.decisions||{};this.offlineSnapshot=true;this.loading=false;this.progress.hidden=true;
     this.onEvidence?.(sid,this.report,this.review);
     this.renderStatus();this.renderList();this.draw();return;
    }
    try{
-    if(ensure)await this.request('/api/events/ensure',{session_id:sid});
+    if(ensure)await this.request('/api/events/ensure',{session_id:sid,hand});
     if(generation!==this.generation)return;
     await this.poll(generation,sid,{savedOnly:!ensure});
    }catch(error){if(generation===this.generation){this.loading=false;this.progress.hidden=true;this.status.textContent='事件尚未载入：'+error.message+'。可点击重新检查。';}}
   }
   async poll(generation,sid,{savedOnly=false}={}){
-   const state=await this.request('/api/events?id='+encodeURIComponent(sid));if(generation!==this.generation)return;
+   const state=await this.request('/api/events?id='+encodeURIComponent(sid)+'&hand='+encodeURIComponent(this.hand||'left'));if(generation!==this.generation)return;
    if(state.state==='failed')throw Error(state.progress?.message||'Event computation failed');
    if(state.state==='complete'){
-    if(state.report.session!==sid)throw Error('Event/session identity mismatch');
+    if(state.report.session!==sid||(state.report.hand||'left')!==this.hand)throw Error('Event/session/hand identity mismatch');
     this.report=state.report;this.review=state.decisions||{};this.loading=false;this.progress.hidden=true;
     this.onEvidence?.(sid,this.report,this.review);
     this.renderStatus();this.renderList();this.draw();return;
@@ -280,7 +345,7 @@
   async save(eventId,decision){
    if(this.offlineSnapshot){this.status.textContent='保存复核需要连接后台；本地回放未写入任何复核结论。';return;}
    const generation=this.generation,sid=this.sid,revision=this.report.source_revision;
-   try{const result=await this.request('/api/events/review',{session_id:sid,source_revision:revision,event_id:eventId,decision});if(generation!==this.generation)return;this.review=result.decisions;this.onEvidence?.(sid,this.report,this.review);this.renderStatus();this.renderList({preserveFocus:true});this.draw();}
+   try{const result=await this.request('/api/events/review',{session_id:sid,hand:this.hand||'left',source_revision:revision,event_id:eventId,decision});if(generation!==this.generation)return;this.review=result.decisions;this.onEvidence?.(sid,this.report,this.review);this.renderStatus();this.renderList({preserveFocus:true});this.draw();}
    catch(error){if(generation===this.generation)this.status.textContent='复核未保存：'+error.message;}
   }
   clear(){

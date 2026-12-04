@@ -112,16 +112,28 @@ def copy_custom_events(folder, name, start, end):
     """Copy current custom marks into a newly published, independently editable segment."""
     custom_scope = dict(name='自选区间', startS=start, endS=end, custom=True)
     recorded_scope = dict(name=name, startS=start, endS=end, custom=False)
+    return _copy_scope_events(folder, custom_scope, recorded_scope)
+
+
+def copy_revised_events(folder, name, previous, revised, *, target_name=None):
+    original = dict(name=name, startS=previous['start_s'], endS=previous['end_s'], custom=False)
+    adjusted = dict(name=target_name or name, startS=revised['start_s'], endS=revised['end_s'], custom=False)
+    return _copy_scope_events(folder, original, adjusted)
+
+
+def _copy_scope_events(folder, original, recorded_scope):
     with _LOCK:
         store = _read_store(folder)
         segments = store['segments']
-        custom_events = segments.get(_identity(custom_scope), {}).get('events', {})
-        if not custom_events:
+        original_events = segments.get(_identity(original), {}).get('events', {})
+        keep = {key: event for key, event in original_events.items()
+                if recorded_scope['startS'] <= event['timeS'] < recorded_scope['endS']}
+        if not keep:
             return 0
         target = segments.setdefault(_identity(recorded_scope), dict(scope=recorded_scope, events={}))
         events = target['events']
         added = 0
-        for event_id, event in custom_events.items():
+        for event_id, event in keep.items():
             if event_id not in events:
                 events[event_id] = dict(event)
                 added += 1

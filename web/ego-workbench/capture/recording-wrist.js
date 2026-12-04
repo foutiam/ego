@@ -529,7 +529,7 @@
     clearTimeout(previewTimer);
     previewVersion++;
     window.recordingWorld?.setWristEdit(null);
-    setStatus(previewStatus, '核验已停止');
+    previewWithCalibration('核验已停止', run.cameraCalibration);
     renderGraph(run, reason);
     render();
   }
@@ -551,12 +551,14 @@
     const relations = run.edges.filter(readyRelation);
     const key = relations.map(row => pairKey(row.a,row.b) + ':' + row.fit.length).join(',');
     const connected = connectedLabels(run, relations).size === run.tags.length;
-    if (!connected || key === run.fitKey) {
+    const finalFit = run.ending && !run.finalFit;
+    if (!connected || (key === run.fitKey && !finalFit)) {
       if (run.ending) finishAlignment(run);
       else renderGraph(run);
       return;
     }
     run.fitKey = key;
+    run.finalFit = run.ending;
     run.fitting = true;
     renderGraph(run);
     try {
@@ -568,7 +570,8 @@
     } catch (error) {
       if (alignmentRun === run) {
         run.result = null;
-        setStatus(status, error.message);
+        if (run.ending) stopAlignment(error.message);
+        else setStatus(status, error.message);
       }
     } finally {
       run.fitting = false;
@@ -578,8 +581,11 @@
 
   function acceptAlignment(run, data) {
     if (data.cursor) run.after = data.cursor;
-    if (data.alignment?.state === 'camera_changed') {
-      stopAlignment('相机已切换，请重新开始校正。');
+    if (data.cameraCalibration) run.cameraCalibration = data.cameraCalibration;
+    const state = data.alignment?.state;
+    if (state === 'camera_changed' || state === 'calibration_changed') {
+      run.result = null;
+      stopAlignment((state === 'camera_changed' ? '相机已切换' : '双目标定档已切换') + '，请重新开始校正。');
       return;
     }
     if (collectRelations(run, data)) {
@@ -588,6 +594,12 @@
     } else if (data.alignment?.state === 'waiting_camera') {
       setStatus(previewStatus, data.alignment.reason || '等待同步双目画面');
     }
+  }
+
+  function previewWithCalibration(message, calibration) {
+    const source = calibration?.source === 'station_profile' ? '双目标定 v' + calibration.version :
+      calibration?.source === 'factory_reported' ? '设备自报参数' : '';
+    setStatus(previewStatus, source ? source + ' · ' + message : message);
   }
 
   async function preview() {
@@ -614,7 +626,7 @@
       }
       if (version !== previewVersion || run.ending || run !== (positionRun || alignmentRun) || !visible() || recording) return;
       if (position) {
-        if (data.alignment?.state === 'camera_changed') {
+        if (['camera_changed', 'calibration_changed'].includes(data.alignment?.state)) {
           position.after = null;
           invalidateFrame();
           return;
@@ -622,10 +634,10 @@
         if (data.cursor) position.after = data.cursor;
         if (data.edited) {
           const quality = data.status === 'stereo' ? '双目' : 'CAM0 单目';
-          setStatus(previewStatus, quality + ' · 核验参考 ID ' + data.markerId);
+          previewWithCalibration(quality + ' · 核验参考 ID ' + data.markerId, data.cameraCalibration);
         } else if (data.alignment?.state !== 'waiting_frame') {
-          setStatus(previewStatus, data.alignment?.reason ||
-            (data.lensReady === false ? 'CAM0 内参未就绪' : '让相机看清任一已登记标签'));
+          previewWithCalibration(data.alignment?.reason ||
+            (data.lensReady === false ? 'CAM0 内参未就绪' : '让相机看清任一已登记标签'), data.cameraCalibration);
           if (data.alignment?.state === 'waiting_camera' && !canvas.hidden) invalidateFrame();
         }
       } else {
@@ -634,7 +646,9 @@
         if (data.markers) {
           const state = !data.lensReady ? '相机内参未就绪' : !data.stereoReady ? '双目外参未就绪' :
             Object.keys(data.graphMarkers || {}).length + ' 枚通过双目拟合';
-          setStatus(previewStatus, state);
+          previewWithCalibration(state, data.cameraCalibration);
+        } else if (data.alignment?.state === 'waiting_frame') {
+          previewWithCalibration('等待同步双目画面', data.cameraCalibration);
         }
       }
       if (data.markers) receiveEvidence(data);

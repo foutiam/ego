@@ -1,10 +1,14 @@
 """Reversibly remove recordings and unpublish their scoped workflow segments."""
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import hashlib
 import json
 from pathlib import Path
 import uuid
+import time
 
 from workflow_segments import Segments, fingerprint, identifier, read, _registry_lock
 
@@ -12,9 +16,9 @@ from workflow_segments import Segments, fingerprint, identifier, read, _registry
 def _plan(recording_id, *, segments):
     recording_id = identifier(recording_id)
     project = segments.project.resolve()
-    source_root = (project / 'data/ego/external/touchscale').resolve()
+    source_root = (_data_root.data_dir(project) / 'data/ego/external/touchscale').resolve()
     registry_root = segments.registry.resolve()
-    if not source_root.is_relative_to(project) or not registry_root.is_relative_to(project):
+    if not _data_root.within(source_root, project) or not _data_root.within(registry_root, project):
         raise ValueError('导入素材目录超出项目范围')
     source = source_root / recording_id
     derived = registry_root / recording_id
@@ -69,11 +73,11 @@ def remove(recording_id, signature, *, segments=None):
         summary, source, derived = _plan(recording_id, segments=segments)
         if summary['signature'] != signature:
             raise ValueError('录制或关联片段已变化，请重新查看删除影响')
-        archive_root = segments.project / 'data/ego/deleted-imported-recordings'
+        archive_root = segments._data_root.data_workspace() / 'data/ego/deleted-imported-recordings'
         if archive_root.is_symlink():
             raise ValueError('回收目录不能是符号链接')
         archive_root.mkdir(parents=True, exist_ok=True)
-        if not archive_root.resolve().is_relative_to(segments.project):
+        if not _data_root.within(archive_root.resolve(), segments.project):
             raise ValueError('回收目录超出项目范围')
         archive = archive_root / (recording_id + '-' + uuid.uuid4().hex)
         archive.mkdir()
@@ -127,6 +131,23 @@ def remove_capture(recording_id, signature, *, segments):
         archive = archive_root / (recording_id + '-' + uuid.uuid4().hex)
         publish_json(marker, dict(recordingId=recording_id, sourcePath=str(source),
                                   archivePath=str(archive), segments=items))
-        source.rename(archive)
+        # The marker becomes effective only when the source directory is gone.
+        # Keep that ordering for crash recovery, but withdraw an unsuccessful attempt.
+        try:
+            for delay in (0, 0.1, 0.3, 0.7):
+                if delay:
+                    time.sleep(delay)
+                try:
+                    source.rename(archive)
+                    break
+                except PermissionError as error:
+                    if getattr(error, 'winerror', None) not in (5, 32, 33):
+                        raise
+                    if delay == 0.7:
+                        raise ValueError('原始录制仍在原位置。Windows 暂时不允许移动，请关闭正在使用此录制的回放、下载或文件窗口后再试；持续失败时请检查该目录的移动权限。') from error
+        except Exception:
+            if source.is_dir() and not archive.exists():
+                marker.unlink(missing_ok=True)
+            raise
         return dict(removed=recording_id, segmentCount=summary['segmentCount'],
                     archivePath=str(archive), retainedOutputs=True)

@@ -45,23 +45,46 @@
     }
   }
 
+  let lastStateKey;
+  let opening = false;
+
+  function update(state) {
+    const key = JSON.stringify([state?.url, state?.enabled, state?.error]);
+    if (key === lastStateKey) return;
+    lastStateKey = key;
+    const message = state?.url ? '手机页面已就绪' : state?.enabled ? state.error || '等待局域网' : '';
+    render(state, message);
+    window.dispatchEvent(new CustomEvent('phone-page-ready', { detail: state }));
+  }
+
+  async function refresh() {
+    if (opening || document.hidden) return;
+    try {
+      const state = await api('/api/phone-page');
+      if (!opening) update(state);
+    } catch { /* Keep the last address during a brief failure of the local service. */ }
+  }
+
   async function open(button) {
+    opening = true;
+    lastStateKey = undefined;
     for (const b of document.querySelectorAll('.phone-page-open')) b.disabled = true;
     render(null, '正在打开…');
     try {
-      const state = await post('/api/phone-page/start', {});
-      render(state, 'iPad 页已就绪');
-      window.dispatchEvent(new CustomEvent('phone-page-ready', { detail: state }));
+      update(await post('/api/phone-page/start', {}));
     } catch (error) {
       render(null, '打开失败：' + error.message);
     } finally {
+      opening = false;
       for (const b of document.querySelectorAll('.phone-page-open')) b.disabled = false;
       button?.focus?.({ preventScroll: true });
     }
   }
 
   for (const button of document.querySelectorAll('.phone-page-open')) button.addEventListener('click', () => open(button));
-  api('/api/phone-page').then(state => { if (state?.url) render(state, '已在运行'); }).catch(() => {});
+  refresh();
+  window.setInterval(refresh, 3000);
+  document.addEventListener('visibilitychange', refresh);
   // Off by default (2026-11-30): opened by hand next to the calibration cards, and automatically when the live
   // recording view (#live, where #liveQrPanel is) is shown.
   const live = document.getElementById('live');

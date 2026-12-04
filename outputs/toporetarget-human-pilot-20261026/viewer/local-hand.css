@@ -1,0 +1,4 @@
+.local-hand-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px;font-size:12px}
+.local-hand-controls label{display:flex;gap:4px;align-items:center}
+#localHand{touch-action:none;cursor:grab}
+#localHand:active{cursor:grabbing}

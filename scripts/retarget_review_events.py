@@ -3,6 +3,9 @@
 No physical grasp, object identity, exposure alignment or training label is inferred.
 Raw decoding, baseline parameters and anatomical regions reuse existing project code.
 """
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[1] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[1] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 import hashlib
 import json
 import os
@@ -22,8 +25,10 @@ from visuotactile.storage import is_paused, paused_ranges
 from transparent_capture.contact_events import DECLARED_PARAMETERS
 from transparent_capture.glove_stream import pressure_series
 
-VERSION = 'tactile-event-review-v1'
-BASE = ROOT / 'outputs/retarget-timeline-20261017/event-reviews'
+from ego_capture.review_padding import observed_tactile_runs, detector_revision
+
+VERSION = 'tactile-event-review-v2'
+BASE = _data_root.data_workspace() / 'outputs/retarget-timeline-20261017/event-reviews'
 LAYOUT = ROOT / 'configs/glove-tactile-layout-v1.json'
 MAX_GAP_S = .1
 MIN_HOLD_S = .15
@@ -41,15 +46,26 @@ def write(path, value):
     os.replace(temporary, path)
 
 
-def fingerprint(directory):
-    names = ['metadata.json', 'glove.bin', 'glove-reads.csv', 'calibration.json',
+def stream_name(hand):
+    if hand not in ('left', 'right'):
+        raise ValueError('无效的事件手侧')
+    return 'glove_right' if hand == 'right' else 'glove'
+
+
+def fingerprint(directory, hand='left'):
+    stream = stream_name(hand)
+    names = ['metadata.json', stream + '.bin', stream + '-reads.csv', 'calibration.json',
              'derived/paired_frames.jsonl']
-    if any((directory / name).is_file() for name in (REVIEW, POSTHOC_REVIEW, TIME_MODEL_CHOICE)):
+    if hand == 'left' and any((directory / name).is_file() for name in (REVIEW, POSTHOC_REVIEW, TIME_MODEL_CHOICE)):
         names += [REVIEW, POSTHOC_REVIEW, TIME_MODEL_CHOICE, 'derived/exo-session.json', 'derived/qr-sync.json', 'derived/qr-auto-sync.json']
     facts = {name: [p.stat().st_size, p.stat().st_mtime_ns] if (p := directory / name).exists()
              else None for name in names}
-    facts['algorithm_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    facts['layout_sha256'] = hashlib.sha256(LAYOUT.read_bytes()).hexdigest()
+    algorithm_sha = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    facts['algorithm_sha256'] = detector_revision(algorithm_sha) if hand == 'left' else algorithm_sha
+    if hand == 'left':
+        facts['layout_sha256'] = hashlib.sha256(LAYOUT.read_bytes()).hexdigest()
+    else:
+        facts['hand'] = hand
     facts['parameters'] = DECLARED_PARAMETERS
     return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
@@ -96,15 +112,20 @@ def episodes(times, values, valid, threshold=8, debounce=3, min_hold_s=0):
     return output
 
 
-def compute(directory, progress=lambda *args: None, *, base=BASE):
+def compute(directory, progress=lambda *args: None, *, base=BASE, hand='left'):
+    stream = stream_name(hand)
+    if hand == 'right':
+        base = base.with_name(base.name + '-right')
     progress('decode', 0, 3)
     meta = read(directory / 'metadata.json')
     if meta.get('status') == 'recording':
         raise ValueError('Wait until the recording has been saved')
-    source_revision = fingerprint(directory)
-    series = pressure_series(directory)
+    source_revision = fingerprint(directory, hand)
+    series = pressure_series(directory, stream + '.bin')
     if not series.accepted:
         raise ValueError('No accepted tactile samples; contact remains unknown')
+    if hand == 'right' and set(series.hand_side) != {0}:
+        raise ValueError('右手原始数据的手侧标识不一致')
     grids = series.grids.astype(np.int16)
     window = DECLARED_PARAMETERS['baseline_window_frames']
     pauses = paused_ranges(meta) if meta.get('excludedRanges') or meta.get('pauseStartedAtS') is not None else []
@@ -116,7 +137,8 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
     else:
         seed = list(range(min(window, len(grids))))
     calibration = read(directory / 'calibration.json', {})
-    baseline_record = calibration.get('touch_pressure_baseline') or {}
+    baseline_key = 'touch_pressure_baseline_right' if hand == 'right' else 'touch_pressure_baseline'
+    baseline_record = calibration.get(baseline_key) or {}
     baseline = np.asarray(baseline_record.get('grid', []), dtype=float)
     saved_baseline = bool(baseline.shape == grids.shape[1:] and np.isfinite(baseline).all())
     if not saved_baseline:
@@ -130,7 +152,10 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
     if pauses:
         times = [stamp if stamp is not None and not is_paused(stamp, pauses) else None for stamp in times]
     raw_times = times
-    timing, camera, _ = timing_for_recording(directory, meta)     # also post-hoc reviews (no capture-time task)
+    if hand == 'left':
+        timing, camera, _ = timing_for_recording(directory, meta)
+    else:
+        timing, camera = {'status': 'unverified_right_glove_clock'}, None
     applied = timing.get('status') == 'applied'
     host_axis, camera_axis = review_camera_axes(directory, meta, camera if applied else None)
     if applied:
@@ -143,7 +168,7 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
         return None if stamp is None else float(move_between_camera_axes(stamp, camera_axis, host_axis))
     seed_end = seed[-1] + 1 if seed else 0
     valid = [stamp is not None and (saved_baseline or i >= seed_end) for i, stamp in enumerate(times)]
-    left = set(series.hand_side) == {1}
+    left = hand == 'left' and set(series.hand_side) == {1}
     regions = [r for r in read(LAYOUT)['regions'] if r.get('role') == 'touch'
                and r.get('state') == 'available' and left]
     groups = {}
@@ -170,7 +195,9 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
         if nearest_delta is not None and abs(nearest_delta) > MAX_REVIEW_FRAME_DISTANCE_S*1000:
             nearest = None
         association = 'manual_tactile_alignment' if applied else 'nearest_host_arrival_unverified_latency'
-        item = dict(id=f'{kind}:{group}:{i}', kind=kind, region=group, t_s=review_time(stamp),
+        event_id = f'{kind}:{group}:{i}'
+        item = dict(id=event_id if hand == 'left' else 'right:' + event_id, hand=hand,
+                    kind=kind, region=group, t_s=review_time(stamp),
                     tactile_frame_index=i, stream_sequence=int(series.stream_sequence[i]),
                     available_at_s=review_time(times[boundary['available_index']]),
                     onset_bracket_s=[review_time(t) for t in boundary['bracket_s']],
@@ -193,7 +220,7 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
             censored = b['left_censored']
             first = event(on, group, b, censored)
             final = event(off, group, interval['end']) if interval['end'] else None
-            spans.append(dict(region=group, kind=on, start_s=first['t_s'],
+            spans.append(dict(region=group, hand=hand, kind=on, start_s=first['t_s'],
                               end_s=final['t_s'] if final else None,
                               last_observed_s=review_time(times[interval['last']]), end_reason=interval['end_reason'],
                               left_censored=censored))
@@ -210,7 +237,7 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
     samples = [dict(t_s=review_time(times[i]), peak=float(all_score[i]), known=valid[i],
                     fingers={k: float(v[i]) for k,v in signals.items()}) for i in range(0, len(times), stride)
                if not applied or times[i] is not None]
-    report = dict(schema=VERSION, session=directory.name, source_revision=source_revision,
+    report = dict(schema=VERSION, session=directory.name, hand=hand, source_revision=source_revision,
                   duration_s=meta.get('duration_s'), parameters=dict(DECLARED_PARAMETERS,
                   max_gap_s=MAX_GAP_S, grasp_cocontact_hold_s=MIN_HOLD_S,
                   max_review_frame_distance_s=MAX_REVIEW_FRAME_DISTANCE_S,
@@ -221,17 +248,19 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
                   timing=dict(basis='manual_tactile_alignment' if applied else 'host_monotonic_arrival_minus_session_start',
                               tactile_alignment=timing, exposure_offset_s=None,
                               cross_sensor_uncertainty_ms=None, qualified_for_precise_training=False),
-                  inference=dict(grasp='thumb and another mapped touch region active together; no object motion proof',
+                  inference=dict(grasp=('thumb and another mapped touch region active together; no object motion proof' if left
+                                        else 'unavailable; no side-specific anatomical map'),
                                  release='end of sustained co-contact; not proof of physical release'),
                   frames=series.accepted, camera_review_frames=len(pairs), samples=samples, events=events,
-                  intervals=spans, summary={k:sum(e['kind']==k for e in events) for k in
+                  intervals=spans, observed_tactile_runs=observed_tactile_runs(times, valid, review_time, MAX_GAP_S),
+                  summary={k:sum(e['kind']==k for e in events) for k in
                   ['contact_on','contact_off','region_on','region_off','grasp_candidate','release_candidate']},
                   limitations=['Baseline does not establish current wearing calibration.',
                                ('Touch timing is estimated between two reviewed contact anchors.' if applied
                                 else 'Camera association uses host arrival; exposure latency is unknown.'),
                                'Initial contact, missing data and ongoing contact at the end are censored.',
                                'Human decisions do not calibrate timing or establish robot training labels.'])
-    if fingerprint(directory) != source_revision:
+    if fingerprint(directory, hand) != source_revision:
         raise ValueError('Recording changed during event calculation; retry against the saved recording')
     write(base / directory.name / 'report.json', report)
     progress('complete', 3, 3)
@@ -240,11 +269,14 @@ def compute(directory, progress=lambda *args: None, *, base=BASE):
 
 class EventJobs:
     """Deduplicate inexpensive event-only derivations without rerunning perception."""
-    def __init__(self, directory, calculate=None, base=None, source_revision=None):
+    def __init__(self, directory, calculate=None, base=None, source_revision=None, hand='left'):
+        stream_name(hand)
+        self.hand = hand
         self.directory = directory
-        self.base = base or BASE
-        self.calculate = calculate or (lambda directory, progress: compute(directory, progress, base=self.base))
-        self.fingerprint = source_revision or fingerprint
+        common = base or BASE
+        self.base = common.with_name(common.name + '-right') if hand == 'right' else common
+        self.calculate = calculate or (lambda directory, progress: compute(directory, progress, base=common, hand=hand))
+        self.fingerprint = source_revision or (lambda directory: fingerprint(directory, hand))
         self.lock = threading.RLock()
         self.jobs = {}
         self.compute_lock = threading.Lock()
@@ -252,14 +284,22 @@ class EventJobs:
     def get(self, sid):
         directory = self.directory(sid)
         report = read(self.base / sid / 'report.json')
-        current = bool(report and report.get('source_revision') == self.fingerprint(directory))
+        current = bool(report and report.get('schema') == VERSION
+                       and report.get('hand', 'left') == self.hand
+                       and isinstance(report.get('observed_tactile_runs'), list)
+                       and report.get('source_revision') == self.fingerprint(directory))
         with self.lock:
             job = dict(self.jobs.get(sid, {}))
         decisions = read(self.base / sid / 'decisions.json', {})
         state = 'complete' if current else job.get('state', 'not_started')
         if not current and state == 'complete':
             state = 'not_started'
-        return dict(session=sid, state=state,
+        if current and 'hand' not in report:
+            # Pre-existing left reports keep their on-disk identity and reviewed decisions.
+            report['hand'] = 'left'
+            for row in report.get('events', []) + report.get('intervals', []):
+                row['hand'] = 'left'
+        return dict(session=sid, hand=self.hand, state=state,
                     progress=job, report=report if current else None,
                     decisions=decisions.get('decisions', {}) if current and decisions.get('source_revision') == report['source_revision'] else {})
 
@@ -271,7 +311,7 @@ class EventJobs:
                 return dict(state, reused=True)
             self.jobs[sid] = dict(state='queued', completed=0, total=3, phase='queued')
             threading.Thread(target=self.work, args=(sid,directory), daemon=True).start()
-            return dict(session=sid, state='queued', reused=False)
+            return dict(session=sid, hand=self.hand, state='queued', reused=False)
 
     def work(self, sid, directory):
         def progress(phase, completed, total):
@@ -298,6 +338,6 @@ class EventJobs:
             decisions=state['decisions']
             decisions[data['event_id']]=dict(decision=data['decision'], reviewed_unix=time.time(),
                                              scope='human_interpretation_only_not_timing_calibration')
-            write(self.base/sid/'decisions.json', dict(session=sid, source_revision=report['source_revision'],
+            write(self.base/sid/'decisions.json', dict(session=sid, hand=self.hand, source_revision=report['source_revision'],
                                                 decisions=decisions, qualified_for_precise_training=False))
             return dict(ok=True, decisions=decisions)

@@ -1,11 +1,15 @@
 """Recording, device calibration, and session processing for the Ego workbench."""
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 import csv
 import hashlib
 import math
 import tempfile
 import json
 import mimetypes
+import os
 import re
 import secrets
 import shutil
@@ -39,10 +43,25 @@ from ego_capture.station_devices import StationDevices                # noqa: E4
 WEB = ROOT / 'web/ego-workbench/capture'
 CONFIG = ROOT / 'code/ego_capture/capture_config.json'
 ROUTE = '/ego-capture'
-QR_EXO = ROOT / 'data/ego/qr-exo'
+QR_EXO = _data_root.data_workspace() / 'data/ego/qr-exo'
 QR_JOB = '二维码时钟对齐'
 # Live head-stereo captures (card 「采集并计算」): detected corners + result per capture, for offline review (2026-11-30).
 HEAD_STEREO_CAPTURES = ROOT / 'tmp/stereo-dedicated/live-captures'
+
+
+@lru_cache(maxsize=96)
+def _session_catalog_document(path, revision, size):
+    # Older QC writers used NaN for unavailable metrics. Keep the list valid JSON.
+    value = json.loads(path.read_text(encoding='utf-8-sig'), parse_constant=lambda _: None)
+    return value if isinstance(value, dict) else None
+
+
+def _session_catalog_object(path):
+    try:
+        stat = path.stat()
+        return _session_catalog_document(path, stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError):
+        return None
 
 
 @lru_cache(maxsize=12)
@@ -61,6 +80,13 @@ def world_summary(folder):
     except FileNotFoundError:
         return None
     return _world_summary(path, stat.st_mtime_ns, stat.st_size)
+
+
+def _recording_clock_options(session, metadata):
+    # Match the 01 delivery: external browser captures may use only their own clock evidence.
+    if metadata.get('recording_origin') == 'browser_matrixhand_plus_seeker':
+        return {'station_path': Path(session) / 'glove-clock-station.json'}
+    return {}
 
 
 def sha256_file(path):
@@ -90,7 +116,7 @@ def _log_origin_rejection(diag):
     rejections are never deduplicated away."""
     accepted = diag.get('verdict') != 'rejected'
     try:
-        log_dir = ROOT / 'outputs/capture-station/logs'
+        log_dir = _data_root.data_workspace() / 'outputs/capture-station/logs'
         log_dir.mkdir(parents=True, exist_ok=True)
         with _ORIGIN_LOG_LOCK:
             if accepted:
@@ -121,7 +147,9 @@ class Application:
         self.config = read_json(self.config_path)
         self.active_path_values = station_paths.values(self.config)
         self.config['port'] = port
-        base = self.config_base = self.config_path.parent if standalone else ROOT
+        # data folders (output_root, import/export roots, exo files) resolve against the data workspace (mirror
+        # layout, 2026-12-02); the station config keeps its relative paths
+        base = self.config_base = self.config_path.parent if standalone else _data_root.data_workspace()
         self.standalone = standalone
         self.connect_devices = connect_devices
         self.qr_phone_url = None
@@ -141,7 +169,8 @@ class Application:
         self.config['replay_source'] = str((base / replay).resolve()) if replay else ''
         runtime = self.config.get('qnbot_runtime_python')
         if runtime:
-            self.config['qnbot_runtime_python'] = str((base / runtime).resolve())
+            code = self.config_path.parent if standalone else _data_root.code_root()   # a runtime is code, not data
+            self.config['qnbot_runtime_python'] = str((code / runtime).resolve())
         (self.root / 'sessions').mkdir(parents=True, exist_ok=True)
 
         self.token = secrets.token_urlsafe(24)
@@ -151,10 +180,13 @@ class Application:
         self.capture_world = None
         self.depth = None           # DepthRunner, created on first depth API call
         self.tracker = None         # DepthTracker, created on first track API call
-        self.event_jobs = None
+        self.event_jobs = {}
         self.git_commit = self._git_commit()
         self.qc_cancel = None
         self.intake_exo_jobs = {}
+        from ego_capture.segment_publications import SegmentPublications
+
+        self.segment_publications = SegmentPublications(self.segments(), self.root if standalone else ROOT)
         self.devices = StationDevices(self.config)
         from ego_capture.timing_calibration import Calibration
         self.timing_calibration = Calibration(self)
@@ -162,6 +194,7 @@ class Application:
         _qr.set_tap_target(lambda: session.path if (session := self.devices.session) else None,
                            guidance=self.timing_calibration.guidance)
         self.queue_interrupted_exo()
+        self.segment_publications.recover()
         if connect_devices:
             self.devices.launch()
 
@@ -616,7 +649,7 @@ class Application:
             return None
         candidate = Path(report)
         if not candidate.is_absolute():
-            candidate = (ROOT / candidate)
+            candidate = (_data_root.join(ROOT, candidate))
         resolved = candidate.resolve()
         if ROOT.resolve() not in resolved.parents and resolved != ROOT.resolve():
             raise ValueError('report must live under the code root')
@@ -647,7 +680,7 @@ class Application:
 
     # ---- metrics (A/B/C tiers, honest sources) ---------------------------
     def metrics_report(self):
-        metrics_path = ROOT / 'outputs/iebins-repro/station_metrics.json'
+        metrics_path = _data_root.data_workspace() / 'outputs/iebins-repro/station_metrics.json'
         tier_a = None
         if metrics_path.exists():
             try:
@@ -694,13 +727,14 @@ class Application:
             raise ValueError('请先停止并保存录制')
         return folder
 
-    def tactile_events(self):
-        from retarget_review_events import EventJobs
+    def tactile_events(self, hand='left'):
+        from retarget_review_events import EventJobs, stream_name
 
+        stream_name(hand)
         with self.lock:
-            if self.event_jobs is None:
-                self.event_jobs = EventJobs(self.closed_session_path, base=self.root / 'event-reviews')
-            return self.event_jobs
+            if hand not in self.event_jobs:
+                self.event_jobs[hand] = EventJobs(self.closed_session_path, base=self.root / 'event-reviews', hand=hand)
+            return self.event_jobs[hand]
 
     def review_frame_path(self, session_id, relative):
         folder = session_path(self.root, session_id)
@@ -708,7 +742,7 @@ class Application:
         if image.is_file():
             return image
         # Older station data can share read-only previews with its migrated archive.
-        archive = session_path(ROOT / 'data/ego/raw', session_id)
+        archive = session_path(_data_root.data_workspace() / 'data/ego/raw', session_id)
         live_meta = read_json(folder / 'metadata.json')
         old_meta = read_json(archive / 'metadata.json')
         keys = ('session_id', 'start_host_ns', 'start_mono_ns', 'raw_bytes')
@@ -826,41 +860,50 @@ class Application:
 
     def list_sessions(self):
         rows = []
-        for p in sorted((self.root / 'sessions').glob('*/metadata.json'), reverse=True):
-            try:
-                x = read_json(p)
-                q = p.parent / 'derived/quality.json'
-                x['processed'] = q.exists()
-                x['qc_job'] = self.quality_job(p.parent)
-                x['reviewed'] = read_json(p.parent / 'annotations.json').get('reviewed', False)
-                if q.exists():
-                    x['quality'] = read_json(q)
-                else:
-                    preview = p.parent / 'derived/capture-preview.json'
-                    if preview.is_file():
-                        x['preview_quality'] = read_json(preview)
-                auto = self.automatic_alignment(p.parent)
-                if auto:
-                    x['qr_alignment'] = {key: auto[key] for key in
-                                         ('status', 'drift_aligned_cameras', 'expected_cameras', 'outcomes', 'glove')}
-                rows.append(x)
-            except (ValueError, OSError):
+        for path in sorted((self.root / 'sessions').glob('*/metadata.json'), reverse=True):
+            metadata = _session_catalog_object(path)
+            if metadata is None:
                 continue
-        # Imported recordings (e.g. TouchScale) come from the same registry as the 01 source
-        # picker; they are listed read-only and never enter intake or QC.
+            folder = path.parent
+            row = dict(metadata)
+            row.setdefault('session_id', folder.name)
+            annotations = _session_catalog_object(folder / 'annotations.json') or {}
+            row['reviewed'] = annotations.get('reviewed', False)
+            quality = _session_catalog_object(folder / 'derived/quality.json')
+            row['processed'] = quality is not None
+            if quality is not None:
+                row['quality'] = quality
+            else:
+                preview = _session_catalog_object(folder / 'derived/capture-preview.json')
+                if preview is not None:
+                    row['preview_quality'] = preview
+            try:
+                row['qc_job'] = self.quality_job(folder)
+            except (AttributeError, KeyError, TypeError, ValueError, OSError):
+                row['qc_job'] = None
+            alignment = self.automatic_alignment(folder)
+            if alignment:
+                row['qr_alignment'] = {key: alignment[key] for key in
+                                       ('status', 'drift_aligned_cameras', 'expected_cameras', 'outcomes', 'glove')
+                                       if key in alignment}
+            rows.append(row)
+        # Archive-only and registered-only recordings can lack station files.
+        # Keep their workflow links read-only and prefer the active station copy for duplicates.
         if not self.standalone:
             listed = {row.get('session_id') for row in rows}
             try:
                 registered = self.segments().recordings()
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 registered = []
             for item in registered:
-                if item['recordingId'] in listed or item['origin'] in ('capture', 'ego_raw'):
+                recording_id = item.get('recordingId')
+                if not recording_id or recording_id in listed or item.get('origin') == 'capture':
                     continue
-                rows.append(dict(session_id=item['recordingId'], name=item['label'], object_id=item['objectId'],
-                                 duration_s=item['durationS'], status='closed', origin=item['origin'],
-                                 readonly=True, processed=False, segmentCount=item['segmentCount'],
-                                 workflowSegments=item['segments']))
+                segments = item.get('segments') or []
+                rows.append(dict(session_id=recording_id, name=item.get('label') or recording_id,
+                                 object_id=item.get('objectId'), duration_s=item.get('durationS'),
+                                 status='closed', origin=item.get('origin'), readonly=True, processed=False,
+                                 segmentCount=item.get('segmentCount', len(segments)), workflowSegments=segments))
         return rows
 
     def import_source(self, session_id):
@@ -874,7 +917,7 @@ class Application:
         source = inbox / session_id
         if source.resolve() != source or not source.is_dir() or source.is_symlink():
             raise ValueError('找不到待导入的会话文件夹')
-        if (self.root / 'sessions' / session_id).exists() or (ROOT / 'data/ego/raw/sessions' / session_id).exists():
+        if (self.root / 'sessions' / session_id).exists() or (_data_root.data_workspace() / 'data/ego/raw/sessions' / session_id).exists():
             raise ValueError('目录已有此录制编号')
         required = ('metadata.json', 'calibration.json', 'annotations.json', 'channels.json',
                     'camera.bin', 'glove.bin', 'camera-reads.csv', 'glove-reads.csv')
@@ -1005,7 +1048,7 @@ class Application:
                 for file in files:
                     progress(f'正在复制 {file.name}')
                     before = file.stat()
-                    target = staging / file.relative_to(self.inbox / session_id)
+                    target = staging / _data_root.rel(file, self.inbox / session_id)
                     target.parent.mkdir(parents=True,exist_ok=True)
                     shutil.copyfile(file, target)
                     after = file.stat()
@@ -1329,9 +1372,9 @@ class Application:
                 raise ValueError('已有处理任务正在运行，完成后再应用修改')
             if self.devices.session:
                 raise ValueError('请先停止录制，再处理数据')
-        status = self.intake_status(session)        # the same preconditions as 重新整理, checked before anything is written
-        if status['needs_review']:
-            raise ValueError('请在 02 导入与复核确认或跳过任务前后对帧')
+        status = self.intake_status(session)
+        if status['needs_review'] and combined is None:
+            raise ValueError('请选择对时档案，或在 02 核对旧录制接触帧')
         if status['exo_pending']:
             raise ValueError('EXO 正在扫描，完成后再应用修改')
         settings_path = session / 'derived/world-settings.json'
@@ -1383,7 +1426,7 @@ class Application:
             timing_profiles.bind(session, combined, source='operator')
             applied['timingProfileVersion'] = combined['version']
         job = self.start_quality_control(session.name)
-        return dict(applied=applied, backup=str(backup.relative_to(session)), job=job)
+        return dict(applied=applied, backup=str(_data_root.rel(backup, session)), job=job)
 
     @staticmethod
     def recorded_board_height(session):
@@ -1393,14 +1436,16 @@ class Application:
             value = board_above_table(session)
         except (ImportError, OSError, ValueError) as error:     # standalone capture station: no 01 delivery code
             return dict(error=str(error))
-        return dict(value, mm=round(1000 * value['valueM'], 2))
+        height_m = value.get('valueM')
+        return dict(value, mm=round(1000 * height_m, 2) if height_m is not None else None)
 
     @staticmethod
     def time_model_summary(session):
         """The glove <-> video time model in effect (ego_capture.time_model), for quality.json and the QC card."""
         from ego_capture import time_model
         try:
-            m = time_model.effective(session)
+            metadata = read_json(Path(session) / 'metadata.json')
+            m = time_model.effective(session, metadata, **_recording_clock_options(session, metadata))
         except (OSError, ValueError, KeyError) as error:
             return dict(state='unavailable', reason=str(error))
         g = m.get('glove') or {}
@@ -1413,11 +1458,29 @@ class Application:
                     profileVersion=g.get('profileVersion'))
 
     @staticmethod
-    def glove_clock_summary(session):
+    def glove_clock_summary(session, metadata=None):
         """QC card: the glove clock 01 delivers (ego_capture.glove_clock) -- touch on the glove receipt clock with the
         station glove-vs-image offset, SDK hand shape on bridge_timestamp_sec minus the station filter lag."""
         from ego_capture import glove_clock
         try:
+            metadata = metadata if metadata is not None else read_json(Path(session) / 'metadata.json')
+            options = _recording_clock_options(session, metadata)
+            if options:
+                touch = glove_clock.clock_alignment(session, metadata, **options)
+                sdk = glove_clock.session_hand_shape_clock(session, **options) or {}
+                description = ('触觉按录制的浏览器接收时间，手套与画面的时间偏差未标定。'
+                               if touch['status'] == 'none' else
+                               f"触觉按本录制的时钟映射对齐，参考时刻偏移 {touch['offsetMs']:+g} ms。")
+                if sdk:
+                    description += f"SDK 手形按本录制的时钟设置修正 {sdk['offsetMs']:+g} ms。"
+                elif (Path(session) / 'openxr_skeleton.jsonl').is_file():
+                    description += 'SDK 手形按原始接收时间，延迟未标定。'
+                return dict(scope='recording', description=description, touchStatus=touch['status'],
+                            touchOffsetMs=touch.get('offsetMs'), touchSigmaMs=touch.get('sigmaMs'),
+                            touchValidated=touch['validated'], touchClockSha256=touch['sha256'],
+                            sdkOffsetMs=sdk.get('offsetMs'), sdkSigmaMs=sdk.get('sigmaMs'),
+                            sdkValidated=bool(sdk.get('validated')), sdkBasis=sdk.get('basis'),
+                            sdkClockSha256=sdk.get('sha256'))
             station = glove_clock.station_default()
         except (OSError, ValueError) as error:
             return dict(error=str(error))
@@ -1472,16 +1535,13 @@ class Application:
 
     @staticmethod
     def automatic_alignment(session):
-        from ego_capture.qr_sync import AUTO_REPORT
+        from ego_capture.qr_sync import AUTO_REPORT, automatic_report_is_current
         path = session / 'derived' / AUTO_REPORT
-        if not path.is_file():
-            return None
         try:
             report = read_json(path)
-        except (OSError, ValueError):
+            return report if automatic_report_is_current(session, report, report_mtime_ns=path.stat().st_mtime_ns) else None
+        except (OSError, ValueError, KeyError, TypeError):
             return None
-        return (report if isinstance(report, dict) and report.get('schema') == 'ego-qr-clock-v1'
-                and report.get('session_id') == session.name else None)
 
     def quality_job(self, session):
         active = self.job
@@ -1519,6 +1579,8 @@ class Application:
 
     def intake(self, folder):
         path = self.intake_path(folder)
+        if not path.is_file():
+            path = folder / 'import-intake.json'
         return read_json(path) if path.is_file() else {}
 
     @staticmethod
@@ -1529,8 +1591,17 @@ class Application:
                     **{part: checks.get(part, {}).get('saved_at_ns', 0) for part in PARTS})
 
     def intake_status(self, folder):
+        from ego_capture import timing_profiles
         from ego_capture.contact_calibration import PARTS, review_notes
 
+        timing_profile = None
+        timing_profile_error = False
+        try:
+            binding = timing_profiles.read_binding(folder)
+            if binding is not None:
+                timing_profile = binding['profile']['version']
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            timing_profile_error = True
         meta = read_json(folder / 'metadata.json')
         contact = bool(meta.get('contact_calibration'))
         checks = review_notes(folder) if contact else {}
@@ -1554,7 +1625,9 @@ class Application:
                 from ego_capture.contact_calibration import timing_for_recording
                 tactile_status = timing_for_recording(folder, meta)[0]['status']
         exo_job = self.intake_exo_jobs.get(folder.name, {})
-        return dict(session_id=folder.name, contact=contact, needs_reprocess=needs_reprocess,
+        from ego_capture.folder_import import SCHEMA as PAIRED_IMPORT, qc_requirement
+        import_issue = qc_requirement(folder) if meta.get('paired_folder_import') == PAIRED_IMPORT else None
+        return dict(session_id=folder.name, contact=contact, needs_reprocess=needs_reprocess, import_issue=import_issue,
                     exo_pending=exo_job.get('status') in ('queued', 'running'),
                     checks={part:checks.get(part, {}).get('status') for part in PARTS} if contact else {},
                     cameras=selection.get('cameras', []), square_mm=selection.get('square_mm', 25),
@@ -1562,7 +1635,8 @@ class Application:
                     worldReference=(read_json(folder/'derived/world-reference.json') if (folder/'derived/world-reference.json').is_file() else None),
                     worldSettings=(read_json(folder/'derived/world-settings.json') if (folder/'derived/world-settings.json').is_file() else {}),
                     aligned_exo=bool(exo_results), exo_results=exo_results, tactile_status=tactile_status,
-                    needs_review=bool(meta.get('capture_intake_required') and contact and any(
+                    timing_profile_version=timing_profile, timing_profile_error=timing_profile_error,
+                    needs_review=bool(timing_profile is None and meta.get('capture_intake_required') and contact and any(
                         checks.get(part, {}).get('status') not in ('pair_confirmed', 'skipped') for part in PARTS)))
 
     def add_intake_files(self, folder, field, paths):
@@ -1746,12 +1820,39 @@ class Application:
         if path.is_file():
             path.replace(path.with_name(f'exo-session-{time.time_ns()}.json'))
 
-    def prepare_spatial(self, session, progress, *, reprocess=False, decoded_frames=None):
+    @staticmethod
+    def spatial_requested(session, reprocess, metadata):
+        return reprocess or metadata.get('automatic_recording_world') or (session/'derived/world-preparation.json').is_file()
+
+    @staticmethod
+    def prepare_exo_candidate(session, progress):
+        from ego_capture.exo_wrists import prepare_exo_wrists
+        from ego_capture.wrist_profiles import resolve, layouts as profile_layouts
+
+        try:
+            profile = resolve(session)
+            if profile is not None:
+                layouts = profile_layouts(profile)
+            else:
+                metadata = read_json(session/'metadata.json')
+                settings_path = session/'derived/world-settings.json'
+                settings = read_json(settings_path) if settings_path.is_file() else {}
+                layouts = metadata.get('wristMarkerLayouts') or settings.get('wristMarkerLayouts', {})
+            if layouts:
+                return prepare_exo_wrists(session, layouts, progress=progress)
+            progress('缺少已绑定的腕部标签布局，等待空间配准')
+        except (OSError, ValueError, KeyError, TypeError, ImportError) as error:
+            progress('EXO 提前检测待核对：' + str(error))
+        return None
+
+    def prepare_spatial(self, session, progress, *, reprocess=False, decoded_frames=None,
+                        wait_for_qr=lambda: None, wait_for_exo=lambda: None):
         """Close/import processing owns the recording reference independently of tactile review."""
         from workflow_alignment import prepare_recording_world
         from workflow_capture_inputs import publish_json
         path = session/'derived/world-preparation.json'
-        if not (reprocess or path.is_file() or read_json(session/'metadata.json').get('automatic_recording_world')):
+        metadata = read_json(session/'metadata.json')
+        if not self.spatial_requested(session, reprocess, metadata):
             return None
         try:
             if not (session/'derived/paired_frames.jsonl').is_file():
@@ -1761,11 +1862,19 @@ class Application:
             if not self.standalone:
                 try:
                     from workflow_delivery import ensure_recording_derived
-                    ensure_recording_derived(session)
+                    ensure_recording_derived(session, include_exo=False)
                 except Exception as error:  # optional research delivery products
                     progress('手套派生数据未生成：' + str(error))
-            result = prepare_recording_world(session, progress, segments=self.segments(),
-                                             decoded_frames=decoded_frames)
+            def prepare_exo_observations():
+                if self.standalone or not metadata.get('exo_live'):
+                    return None
+                from workflow_delivery import ensure_exo_observations
+                progress('空间配准已就绪 · 核验 EXO 腕部观测和对时')
+                wait_for_qr()
+                return ensure_exo_observations(session, prepared=wait_for_exo(), progress=progress)
+
+            result = prepare_recording_world(session, progress, segments=self.segments(), decoded_frames=decoded_frames,
+                                             before_deliveries=prepare_exo_observations)
         except (ValueError, OSError, KeyError) as error:
             result = dict(status='needs_input',reason=str(error))
             progress('录制空间坐标待补充：'+str(error))
@@ -1798,17 +1907,26 @@ class Application:
             finish()
         return value
 
-    def finish_qc(self, progress, spatial, timing, *, timing_first=False, session=None):
+    def finish_qc(self, progress, spatial, timing, *, timing_first=False, session=None, live_exo=False):
         from concurrent.futures import ThreadPoolExecutor
 
-        if timing_first:
-            self.qc_phase(progress, 'timing', timing)
-            result = self.qc_phase(progress, 'spatial', spatial)
-        else:
-            with ThreadPoolExecutor(max_workers=1, thread_name_prefix='ego-qr-qc') as pool:
+        def ready():
+            return None
+
+        with ThreadPoolExecutor(max_workers=2 if live_exo else 1, thread_name_prefix='ego-qc') as pool:
+            exo = pool.submit(self.qc_phase, progress, 'exo', lambda update: self.prepare_exo_candidate(
+                session, update)) if live_exo else None
+            clocks = None
+            if timing_first:
+                self.qc_phase(progress, 'timing', timing)
+            else:
                 clocks = pool.submit(self.qc_phase, progress, 'timing', timing)
-                result = self.qc_phase(progress, 'spatial', spatial)
+            result = self.qc_phase(progress, 'spatial', lambda update: spatial(
+                update, clocks.result if clocks is not None else ready, exo.result if exo is not None else ready))
+            if clocks is not None:
                 clocks.result()
+            if exo is not None:
+                exo.result()
         if session is not None and not self.standalone:
             from workflow_alignment import refresh_qc_summaries
 
@@ -1842,17 +1960,25 @@ class Application:
         from ego_capture.qr_sync import analyze_recording
 
         versions = self.intake_versions(selection, review_notes(session))
+        metadata = read_json(session/'metadata.json')
+        reprocess_spatial = bool(selection.get('cameras'))
+        live_exo = (not self.standalone and bool(metadata.get('exo_live')) and
+                    self.spatial_requested(session, reprocess_spatial, metadata))
         exo_changed = bool(selection.get('cameras') or selection.get('selection_saved_at_ns'))
 
         def timing(update):
             if self.automatic_alignment(session) is None:
-                analyze_recording(session, update)
-            if selection.get('cameras') and not selection.get('exo_auto'):
+                analyze_recording(session, update, decoded_frames=frames)
+            else:
+                update('复用已有二维码对时')
+            if selection.get('cameras') and not selection.get('exo_auto') and (
+                    self.current_exo_report(session, selection) or {}).get('selection_version') != selection.get('selection_saved_at_ns', 0):
                 update('正在对齐选定的 EXO 原片')
                 process_exo(session, selection['cameras'], self.exo_root, self.exo_profiles,
                             self.config['minimum_free_bytes'], update,
                             measured_square_mm=selection['square_mm'],
-                            video_catalog=self.exo_videos(session.name), profile_catalog=self.exo_intrinsics(session.name))
+                            video_catalog=self.exo_videos(session.name), profile_catalog=self.exo_intrinsics(session.name),
+                            selection_version=selection.get('selection_saved_at_ns', 0))
             elif not selection.get('cameras') and selection.get('selection_saved_at_ns'):
                 self.archive_exo_report(session)
 
@@ -1860,9 +1986,10 @@ class Application:
             qc = self.qc_phase(progress, 'preview', lambda update: process_session(
                 session, self.config, update, publish_quality=False, decoded_frames=frames))
             qc['intake_versions'] = versions
-            spatial = self.finish_qc(progress, lambda update: self.prepare_spatial(
-                session, update, reprocess=bool(selection.get('cameras')), decoded_frames=frames),
-                timing, timing_first=exo_changed, session=session)
+            spatial = self.finish_qc(progress, lambda update, wait_for_qr, wait_for_exo: self.prepare_spatial(
+                session, update, reprocess=reprocess_spatial, decoded_frames=frames,
+                wait_for_qr=wait_for_qr, wait_for_exo=wait_for_exo),
+                timing, timing_first=exo_changed, session=session, live_exo=live_exo)
         # 2026-11-30: like prepare_recording, quality.json carries this run's world preparation (it kept the previous
         # run's copy, so the card showed stale validFrames / no stage breakdown after a 重新整理 through intake).
         qc = dict(qc, worldPreparation=spatial) if spatial is not None else qc
@@ -1881,11 +2008,13 @@ class Application:
             if meta.get('contact_calibration'):
                 update('整理任务前后的校准画面')
                 prepare_exo_frames(session, self.config['minimum_free_bytes'])
-            if reprocess or self.automatic_alignment(session) is None:
-                analyze_recording(session, update)
+            if self.automatic_alignment(session) is None:
+                analyze_recording(session, update, decoded_frames=frames)
+            else:
+                update('复用已有二维码对时')
 
-        spatial_needed = reprocess or meta.get('automatic_recording_world') or (
-            session / 'derived/world-preparation.json').is_file()
+        spatial_needed = self.spatial_requested(session, reprocess, meta)
+        live_exo = not self.standalone and bool(meta.get('exo_live')) and spatial_needed
         with RecordingFrames(session, self.config['minimum_free_bytes'], enabled=spatial_needed) as frames:
             def preview(update):
                 if not publish:
@@ -1895,8 +2024,9 @@ class Application:
                 return qc
 
             qc = self.qc_phase(progress, 'preview', preview)
-            spatial = self.finish_qc(progress, lambda update: self.prepare_spatial(
-                session, update, reprocess=reprocess, decoded_frames=frames), timing, session=session)
+            spatial = self.finish_qc(progress, lambda update, wait_for_qr, wait_for_exo: self.prepare_spatial(
+                session, update, reprocess=reprocess, decoded_frames=frames, wait_for_qr=wait_for_qr,
+                wait_for_exo=wait_for_exo), timing, session=session, live_exo=live_exo)
             if spatial is not None:
                 qc = dict(qc, worldPreparation=spatial)
         return dict(qc, timeModel=self.time_model_summary(session))
@@ -1922,10 +2052,14 @@ class Application:
                     scratch.rmdir()
 
     def start_quality_control(self, session_id):
+        from ego_capture.folder_import import qc_requirement
         session = self.closed_session_path(session_id)
+        issue = qc_requirement(session)
+        if issue:
+            raise ValueError(issue)
         status = self.intake_status(session)
         if status['needs_review']:
-            raise ValueError('请在 02 导入与复核确认或跳过任务前后对帧')
+            raise ValueError('请选择对时档案，或在 02 核对旧录制接触帧')
         if status['exo_pending']:
             raise ValueError('EXO 正在扫描，完成后可整理会话。')
         selection = self.intake(session)
@@ -2358,45 +2492,54 @@ class CaptureRoutes:
             pass
 
     def send_review_video(self, path):
-        with path.open('rb') as handle:
-            size = path.stat().st_size
-            range_header = self.headers.get('Range')
-            start, end = 0, size - 1
-            if range_header is not None:
-                match = re.fullmatch(r'bytes=(\d{0,20})-(\d{0,20})', range_header)
-                if match and match[1]:
-                    start = int(match[1])
-                    end = min(end, int(match[2])) if match[2] else end
-                elif match and match[2]:
-                    start = max(0, size - int(match[2]))
-                else:
-                    start = size
-                if start > end:
-                    self.send_response(416)
-                    self.send_header('Content-Range', f'bytes */{size}')
-                    self.send_header('Content-Length', '0')
-                    self.end_headers()
-                    return
-            self.send_response(206 if range_header is not None else 200)
-            self.send_header('Content-Type', 'video/quicktime' if path.suffix.lower() == '.mov' else 'video/mp4')
-            self.send_header('Content-Length', str(end - start + 1))
-            self.send_header('Accept-Ranges', 'bytes')
-            self.send_header('Cache-Control', 'private, no-store')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            if range_header is not None:
-                self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
-            self.end_headers()
-            handle.seek(start)
-            remaining = end - start + 1
-            try:
-                while remaining:
-                    block = handle.read(min(1 << 20, remaining))
-                    if not block:
+        original = path.stat()
+        size = original.st_size
+        range_header = self.headers.get('Range')
+        start, end = 0, size - 1
+        if range_header is not None:
+            match = re.fullmatch(r'bytes=(\d{0,20})-(\d{0,20})', range_header)
+            if match and match[1]:
+                start = int(match[1])
+                end = min(end, int(match[2])) if match[2] else end
+            elif match and match[2]:
+                start = max(0, size - int(match[2]))
+            else:
+                start = size
+            if start > end:
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{size}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+        self.send_response(206 if range_header is not None else 200)
+        self.send_header('Content-Type', {'.mov': 'video/quicktime', '.webm': 'video/webm'}.get(path.suffix.lower(), 'video/mp4'))
+        self.send_header('Content-Length', str(end - start + 1))
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Cache-Control', 'private, no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        if range_header is not None:
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        self.end_headers()
+        position = start
+        try:
+            while position <= end:
+                # A paused browser can block socket writes. Release the Windows handle first
+                # so an operator can recycle the whole recording during playback.
+                with path.open('rb') as handle:
+                    current = os.fstat(handle.fileno())
+                    if (not os.path.samestat(original, current) or original.st_size != current.st_size
+                            or original.st_mtime_ns != current.st_mtime_ns):
                         break
-                    self.wfile.write(block)
-                    remaining -= len(block)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                pass
+                    handle.seek(position)
+                    block = handle.read(min(1 << 20, end - position + 1))
+                if not block:
+                    break
+                self.wfile.write(block)
+                position += len(block)
+        except (FileNotFoundError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        if position <= end:
+            self.close_connection = True
 
     def get_capture(self, path, query):
         try:
@@ -2628,16 +2771,16 @@ class CaptureRoutes:
             if path.startswith('/api/calibration/recordings/') and path.endswith('/glove-map'):
                 # Read-only: the glove touch map (设定档案 version) a recording uses, glove_touch_maps.resolve; 03 reads
                 # the same resolution. No binding -> map/binding null (not 404).
-                from ego_capture import glove_touch_maps as gtm
+                from ego_hand import glove_touch_maps as gtm
                 rid = urllib.parse.unquote(path[len('/api/calibration/recordings/'):-len('/glove-map')])
                 got = gtm.resolve(rid)
                 if got is None:
                     return self.send(200, dict(recordingId=rid, exists=False, id=None, profileId=None, version=None,
                                                sha256=None, path=None, binding=None, map=None))
-                where = Path(got['path'])
+                where = _data_root.resolve(got['path'])
                 return self.send(200, dict(recordingId=rid, exists=True, id=got['id'], profileId=gtm.lineage(got['map']),
                                            name=gtm.display_name(got['map']), version=got['version'], sha256=got['sha256'],
-                                           path=where.relative_to(ROOT).as_posix() if where.is_relative_to(ROOT) else str(where),
+                                           path=_data_root.rel(where, ROOT).as_posix() if _data_root.within(where, ROOT) else str(where),
                                            binding=got['binding'], map=got['map']))
             if path in ('/api/calibration/touch-layouts', '/api/calibration/touch-layout'):
                 # 01 设备与标定 → 手套触觉布局: setting profiles (glove touch maps: five fingers + palm, cells, directions,
@@ -2689,7 +2832,7 @@ class CaptureRoutes:
             if path == '/api/health':
                 return self.send(200, {'service': 'capture-station-event-review', 'token': app.token})
             if path == '/api/events':
-                return self.send(200, app.tactile_events().get(query.get('id', [''])[0]))
+                return self.send(200, app.tactile_events(query.get('hand', ['left'])[0]).get(query.get('id', [''])[0]))
             if path == '/api/manual-events':
                 from ego_capture.manual_events import list_events
                 folder = app.closed_session_path(query.get('id', [''])[0])
@@ -2754,7 +2897,7 @@ class CaptureRoutes:
                     detail = {'metadata': meta,
                               'quality': read_json(quality) if quality.is_file() else None,
                               'preview_quality': read_json(preview) if not quality.is_file() and preview.is_file() else None,
-                              'setup': app.review_setup(p.name), 'glove_clock': app.glove_clock_summary(p),
+                              'setup': app.review_setup(p.name), 'glove_clock': app.glove_clock_summary(p, meta),
                               'parameters': app.editable_parameters(p)}
                     if view == ['review']:
                         from workflow_segments import review_intervals
@@ -2765,7 +2908,11 @@ class CaptureRoutes:
                         detail['operator_marks'] = read_marks(p, meta['duration_s'])
                         guided_file = p / guided_capture.FILE
                         guided = read_json(guided_file) if guided_file.is_file() else None
-                        detail['segments'] = review_intervals(p.name, meta['duration_s'], guided, registry=app.segments())
+                        from ego_capture.segment_edits import superseded_ranges
+
+                        registry = app.segments()
+                        detail['segments'] = review_intervals(p.name, meta['duration_s'], guided, registry=registry)
+                        detail['superseded_segment_ranges'] = superseded_ranges(registry, p.name)
                         detail['exo_views'] = [track.describe() for track in app.exo_review_views(p, meta)]
                         detail['frames'] = read_jsonl(p / 'derived/paired_frames.jsonl')
                         from ego_capture.stereo_display import load_stereo_display
@@ -2826,17 +2973,24 @@ class CaptureRoutes:
             if path == '/api/workflow-segments':
                 # Registered segments of one recording with the backend's alignment/delivery state.
                 from workflow_alignment import alignment_state, delivery_status
+                from workflow_segments import input_publication
+
                 p = app.closed_session_path(query.get('session_id', [''])[0])
                 registry = app.segments()
                 rows = []
                 for s in registry.items():
                     if s.recording_id != p.name or s.legacy:
                         continue
-                    state = (registry.input_status(s) if registry.standalone else
-                             dict(alignment_state(s), deliveryStatus=delivery_status(s, viewer=registry.viewer)))
+                    publication = input_publication(s, registry.viewer)
+                    if registry.standalone and publication:
+                        state = dict(aligned=None, deliveryStatus=publication.get('deliveryStatus'))
+                    else:
+                        state = (registry.input_status(s) if registry.standalone else
+                                 dict(alignment_state(s), deliveryStatus=delivery_status(s, viewer=registry.viewer)))
                     rows.append(dict(key=s.key, name=s.segment_id, category=s.row.get('category'),
-                                     start_s=s.row['start_s'], end_s=s.row['end_s'], aligned=state['aligned'],
-                                     reason=state.get('reason'), deliveryStatus=state['deliveryStatus']))
+                                     source=s.row.get('source'), start_s=s.row['start_s'], end_s=s.row['end_s'],
+                                     aligned=state['aligned'], reason=state.get('reason'),
+                                     deliveryStatus=state['deliveryStatus'], publication=publication))
                 rows.sort(key=lambda row: row['start_s'])
                 return self.send(200, {'session_id': p.name, 'segments': rows})
             if path == '/api/world-frame/live':
@@ -2895,7 +3049,7 @@ class CaptureRoutes:
                 return self.send(200, image.read_bytes(), 'image/jpeg')
             if path in ('/', '/index.html', '/app.js', '/style.css', '/guided-capture.js',
                         '/review_event_view.js', '/recorded-hand-view.js', '/exo-setup.js', '/contact-calibration.js',
-                        '/station-paths.js', '/world.html', '/world.js', '/world-display.js', '/recording-world.js', '/recording-wrist.js',
+                        '/paired-folder.js', '/station-paths.js', '/world.html', '/world.js', '/world-display.js', '/recording-world.js', '/recording-wrist.js',
                         '/touch-layout.js', '/head-stereo.js', '/phone-page.js', '/visuotactile-clock.js'):
                 p = WEB / ('index.html' if path == '/' else path[1:])
                 return self.send(200, p.read_bytes(),
@@ -3265,13 +3419,25 @@ class CaptureRoutes:
                 p = app.closed_session_path(data['session_id'])
                 if not (p / 'derived/quality.json').is_file():
                     raise ValueError('请先整理所选录制（QC）')
-                result = app.tactile_events().ensure(p.name)
+                result = app.tactile_events(data.get('hand', 'left')).ensure(p.name)
             elif path == '/api/events/review':
-                result = app.tactile_events().review(data)
+                result = app.tactile_events(data.get('hand', 'left')).review(data)
             elif path == '/api/manual-events':
                 from ego_capture.manual_events import change_event
                 folder = app.closed_session_path(data['session_id'])
                 result = change_event(folder, data['scope'], data['action'], data['event'], registry=app.segments())
+            elif path in ('/api/imports/paired/inspect', '/api/imports/paired'):
+                from ego_capture import folder_import
+                plan = folder_import.inspect(data.get('path'))
+                if path.endswith('/inspect'):
+                    result = plan
+                else:
+                    def ingest(progress):
+                        out = folder_import.import_pair(plan['source'], app.root, app.config['minimum_free_bytes'],
+                                                       progress, expected=data.get('expected'))
+                        out['qcMessage'] = folder_import.qc_requirement(app.closed_session_path(out['session_id']))
+                        return out
+                    result = app.run_job('导入浏览器手套和 Seeker', ingest, session_id=plan['session_id'])
             elif path == '/api/imports':
                 result = app.import_recording(data['session_id'])
             elif path == '/api/policy-labels/review':
@@ -3315,12 +3481,44 @@ class CaptureRoutes:
                 result = app.set_board_height(data.get('session_id'), data.get('board_above_table_mm'))
             elif path == '/api/process/cancel':
                 result = app.cancel_quality_control(data['session_id'])
+            elif path == '/api/workflow-segments/timeline':
+                from ego_capture.segment_edits import publish_timeline
+
+                session = app.closed_session_path(data['session_id'])
+                if data.get('clips'):
+                    from ego_capture.folder_import import require_publishable
+                    require_publishable(session)
+                return self.send(202, publish_timeline(app.segments(), session, data.get('replace', []),
+                                                       data.get('clips', []), app.segment_publications,
+                                                       nonoverlapping=data.get('nonoverlapping') is True))
+            elif path == '/api/workflow-segments/change':
+                from ego_capture.segment_edits import change_segment
+
+                p = app.closed_session_path(data['session_id'])
+                result = change_segment(app.segments(), p, data.get('identity'), data.get('action'),
+                                        start=data.get('start_s'), end=data.get('end_s'),
+                                        preview_root=app.root if app.standalone else ROOT)
+                if data.get('action') == 'edit' and not app.standalone and not result.get('unchanged'):
+                    from workflow_segments import node015_resolve
+
+                    node015_resolve(result['clip'])
+            elif path == '/api/workflow-segments/retry':
+                p = app.closed_session_path(data['session_id'])
+                item = app.segments().resolve(data['identity'])
+                if item.legacy or item.session != p:
+                    raise ValueError('请选择本次录制的已登记片段')
+                return self.send(202, app.segment_publications.retry(item))
             elif path == '/api/workflow-segments':
                 from workflow_segments import register
+
                 p = app.closed_session_path(data['session_id'])
+                from ego_capture.folder_import import require_publishable
+                require_publishable(p)
+                registry = app.segments()
                 result = register(p.name, data['name'], data['start_s'], data['end_s'], data.get('category', 'normal'),
-                                  label=data.get('label'), source=data.get('source'),
-                                  segments=app.segments(), preview_root=app.root if app.standalone else ROOT)
+                                  label=data.get('label'), source=data.get('source'), segments=registry,
+                                  defer=app.segment_publications.reserve)
+                app.segment_publications.enqueue(registry.resolve(result), result['publication'])
                 from ego_capture.manual_events import copy_custom_events
                 try:
                     copied = copy_custom_events(p, result['segmentId'], data['start_s'], data['end_s'])
@@ -3329,6 +3527,7 @@ class CaptureRoutes:
                 else:
                     if copied:
                         result['manualEventsCopied'] = copied
+                return self.send(202, result)
             elif path == '/api/annotations':
                 p = session_path(app.root, data['session_id'])
                 meta = read_json(p / 'metadata.json')

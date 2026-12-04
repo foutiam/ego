@@ -28,6 +28,9 @@ it with the **camera** envelope, so a positive offset means the glove signal arr
 than the visual stimulus by that much.
 """
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import json
 import math
@@ -297,7 +300,7 @@ def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description='glove/camera time-base estimate')
     parser.add_argument('session_id')
-    parser.add_argument('--root', default=str(ROOT / 'outputs/capture-station'))
+    parser.add_argument('--root', default=str(_data_root.data_workspace() / 'outputs/capture-station'))
     parser.add_argument('--out', default=None)
     args = parser.parse_args(argv)
     session_dir = Path(args.root) / 'sessions' / args.session_id

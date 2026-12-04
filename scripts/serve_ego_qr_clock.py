@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 from threading import Thread
+from time import sleep
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code'))
@@ -91,14 +92,47 @@ def phone_qr(app, args):
             app.qr_phone_url = None
 
 
-if __name__ == '__main__':
+def serve_auto(port):
+    from ego_capture.phone_page import LanQrClock
+
+    clock = LanQrClock(port, handler=Handler)
+    previous = None
+    try:
+        clock.start()
+        while True:
+            status = clock.status()
+            current = (status['url'] if status['running'] else None, status.get('error'))
+            if current != previous:
+                url, error = current
+                if url:
+                    print(f'QR display: {url}', flush=True)
+                else:
+                    print(f'QR display on port {port}: {error or "waiting for a private LAN IPv4 address"}',
+                          flush=True)
+                previous = current
+            sleep(3)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        clock.close()
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bind', required=True, type=qr_address, help='Computer IPv4 address on the local network')
+    parser.add_argument('--bind', required=True, type=lambda value: value if value == 'auto' else qr_address(value),
+                        help='Computer IPv4 address on the local network, or auto to follow the LAN route')
     parser.add_argument('--port', type=int, default=8765)
     args = parser.parse_args()
+    if args.bind == 'auto':
+        serve_auto(args.port)
+        return
     with ThreadingHTTPServer((str(args.bind), args.port), Handler) as server:
         print(f'QR display: http://{args.bind}:{server.server_port}/', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+
+
+if __name__ == '__main__':
+    main()

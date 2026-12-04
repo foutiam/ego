@@ -1,0 +1,29 @@
+{
+  "id": "01",
+  "title": "片段交付",
+  "inputs": [
+    {
+      "name": "recordings",
+      "relpath": "outputs/capture-station/sessions"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "delivery",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-01-delivery.json"
+    }
+  ],
+  "entry": "nodes/01/entry.py",
+  "env": "ego-capture",
+  "defaultCompute": "local",
+  "remoteCapable": false,
+  "gpu": {
+    "required": false,
+    "minMemGB": 0
+  },
+  "status": "active",
+  "methods": [
+    "workflow_delivery"
+  ],
+  "remoteRole": "input-reader"
+}

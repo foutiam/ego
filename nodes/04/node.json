@@ -1,0 +1,15 @@
+{
+  "id": "04",
+  "title": "Physics reconstruction",
+  "inputs": [],
+  "outputs": [],
+  "entry": null,
+  "env": null,
+  "defaultCompute": null,
+  "remoteCapable": false,
+  "gpu": {
+    "required": false,
+    "minMemGB": 0
+  },
+  "status": "placeholder"
+}

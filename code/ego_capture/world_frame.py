@@ -1,4 +1,7 @@
 """Recording-scoped cam0 poses, in metres. QC exposures retain their device clock."""
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 import hashlib
 import json
 from pathlib import Path
@@ -24,7 +27,7 @@ def digest(path):
 
 def preview_archive(session, identity):
     # Migrated station sessions may only retain the paired-frame index.
-    archive=Path(__file__).resolve().parents[2]/'data/ego/raw/sessions'/session.name
+    archive=_data_root.data_workspace()/'data/ego/raw/sessions'/session.name
     if archive.resolve()==session.resolve() or not (archive/'metadata.json').is_file():
         return None
     local,old=read(session/'metadata.json'),read(archive/'metadata.json')
@@ -39,7 +42,7 @@ def preview_archive(session, identity):
 
 def image(folder, name, fallback=None):
     path = (folder / name).resolve()
-    if not path.is_relative_to(folder.resolve()):
+    if not _data_root.within(path, folder.resolve()):
         raise ValueError('相机图像不属于当前录制')
     if not path.is_file():
         return image(fallback,name) if fallback is not None else None

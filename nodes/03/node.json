@@ -1,0 +1,41 @@
+{
+  "id": "03",
+  "title": "手部与触觉",
+  "inputs": [
+    {
+      "name": "delivery",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-01-delivery.json",
+      "from": "01"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "hand30",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-03-human_emf_tip_ik-30hz.json"
+    },
+    {
+      "name": "contact30",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-03-hand03_touch_fast-30hz.json"
+    }
+  ],
+  "entry": "nodes/03/entry.py",
+  "env": "ego-main",
+  "defaultCompute": "local",
+  "remoteCapable": true,
+  "gpu": {
+    "required": false,
+    "minMemGB": 0
+  },
+  "status": "active",
+  "methods": [
+    "human_emf_tip_ik",
+    "hand03_touch_fast"
+  ],
+  "runBefore": [
+    {
+      "method": "hand03_touch_fast",
+      "node": "02",
+      "condition": "current contact30 is missing"
+    }
+  ]
+}

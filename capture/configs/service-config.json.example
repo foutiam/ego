@@ -1,0 +1,17 @@
+{
+  "schema": "ego-workbench-loopback-v1",
+  "viewer_root": "outputs/toporetarget-human-pilot-20261026/viewer",
+  "state_root": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/jobs",
+  "output_root": "outputs/toporetarget-human-pilot-20261026/viewer/computed",
+  "worker": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/recorded_perception_child.py",
+  "max_pending": 256,
+  "worker_max_seconds": 1800,
+  "worker_output_cap_bytes": 2147483648,
+  "minimum_free_disk_bytes": 10737418240,
+  "worker_enabled": true,
+  "refresh_review_indexes": false,
+  "worker_device": "cpu",
+  "allowed_clips": [],
+  "target_editing_enabled": false,
+  "frozen_source_inputs": {}
+}

@@ -15,6 +15,9 @@ taps {total, accepted}, ipadTouchLatencyMs (+ 'uncorrected'), rttMs {median, max
 {glove, camera, station}, sourceDetail.
 """
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import hashlib
 import json
@@ -26,7 +29,7 @@ from pathlib import Path
 SCHEMA = 'ego-visuotactile-clock-profile-v1'
 LATEST_SCHEMA = 'ego-visuotactile-clock-latest-v1'
 BINDINGS_SCHEMA = 'ego-visuotactile-clock-bindings-v1'
-STATION = Path(__file__).resolve().parents[2] / 'outputs/capture-station'
+STATION = _data_root.data_workspace() / 'outputs/capture-station'
 BIND_SOURCES = ('capture_start', 'operator', 'import')
 DEVICE_PATTERN = re.compile(r'^[0-9A-Za-z_.-]{1,80}$')
 RECORDING_PATTERN = re.compile(r'^[0-9A-Za-z_.-]{1,96}$')

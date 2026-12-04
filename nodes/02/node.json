@@ -1,0 +1,59 @@
+{
+  "id": "02",
+  "title": "物体感知与追踪",
+  "inputs": [
+    {
+      "name": "delivery",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-01-delivery.json",
+      "from": "01"
+    },
+    {
+      "name": "model",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-015-object-model.json",
+      "from": "15"
+    },
+    {
+      "name": "contact30",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-03-hand03_touch_fast-30hz.json",
+      "from": "03"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "sharedPerception",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-02-base-30hz.json"
+    },
+    {
+      "name": "support",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-08-support-base-30hz.json"
+    },
+    {
+      "name": "poseMeasurement",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-02-pose-measure-30hz.json"
+    },
+    {
+      "name": "evidence",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-02-evidence-30hz.json"
+    },
+    {
+      "name": "object30",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/computed/{segment}/manifest-s4-touch-v3-30hz.json"
+    }
+  ],
+  "entry": "nodes/02/entry.py",
+  "env": "ego-gpu",
+  "defaultCompute": "local",
+  "remoteCapable": true,
+  "gpu": {
+    "required": true,
+    "minMemGB": 5.5
+  },
+  "status": "active",
+  "methods": [
+    "object_perception_base",
+    "scene_support_02_base",
+    "object_pose_measure_02",
+    "object_evidence_02",
+    "object_contact_s4_touch_v3"
+  ]
+}

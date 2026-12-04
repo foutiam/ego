@@ -1,5 +1,8 @@
 """Review optional calibration contacts staged around an ordinary recording."""
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import csv
 import json
@@ -11,6 +14,7 @@ from time import time_ns
 
 import numpy as np
 
+from ego_hand.clock import map_touch_time, raw_touch_time
 from visuotactile.pipeline import read_json, read_jsonl
 from visuotactile.storage import contact_calibration_windows, dump_json, recorded_task_range
 
@@ -60,7 +64,7 @@ def prepare_exo_frames(folder, minimum_free_bytes):
             break
         try:
             video, clocks = folder / video_name, folder / clock_name
-            if not all(p.resolve().is_relative_to(folder.resolve()) for p in (video, clocks)):
+            if not all(_data_root.within(p.resolve(), folder.resolve()) for p in (video, clocks)):
                 continue
             with clocks.open(encoding='utf-8-sig', newline='') as stream:
                 receipt = {int(row['video_pts']): (int(row['host_mono_ns']) - metadata['start_mono_ns']) / 1e9
@@ -262,18 +266,6 @@ def timing_for_recording(folder, metadata=None):
     return tactile_alignment(folder, metadata, camera_clock_path=source, camera=camera), camera, source
 
 
-def map_touch_time(time, model):
-    if model.get('status') != 'applied':
-        return time
-    return model['visualOriginS'] + (time - model['rawOriginS']) * model['scale']
-
-
-def raw_touch_time(time, model):
-    if model.get('status') != 'applied':
-        return time
-    return model['rawOriginS'] + (time - model['visualOriginS']) / model['scale']
-
-
 @lru_cache(maxsize=4)
 def _review_clock_arrays(path, size, mtime_ns, origin, source_origin, host_at_origin, scale):
     pairs = sorted(read_jsonl(path), key=lambda row: row['t_s'])
@@ -415,7 +407,7 @@ def frame_path(folder, cam, stamp):
     path = (folder / INDEX).parent / cam / f'{stamp}.jpg'
     if not path.is_file():
         path = folder / POSTHOC_DIR / cam / f'{stamp}.jpg'
-    if not path.is_file() or not path.resolve().is_relative_to(folder.resolve()):
+    if not path.is_file() or not _data_root.within(path.resolve(), folder.resolve()):
         raise ValueError('找不到所选校准帧')
     return path
 
@@ -500,4 +492,3 @@ def posthoc_view(folder, part, cam, metadata):
               for r in sorted(rows, key=lambda r: int(r['device_ns']))]
     return dict(base, available=True, frames=frames, touch=touch_series(folder, tuple(window)),
                 camera_clock='host_receipt', part=part, cam=cam)
-

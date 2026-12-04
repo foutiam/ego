@@ -58,8 +58,11 @@ class CaptureHandler(CaptureRoutes, BaseHTTPRequestHandler):
         registry = self.app.segments()
         try:
             if path == '/workflow/api/catalog':
-                return self.send(200, {'clips': [dict(segment.identity(), **{
-                    field:segment.row[field] for field in ('label', 'source') if field in segment.row})
+                from workflow_segments import input_publication
+
+                return self.send(200, {'clips': [dict(segment.identity(),
+                    publication=input_publication(segment, registry.viewer), **{
+                        field:segment.row[field] for field in ('label', 'source') if field in segment.row})
                     for segment in registry.items()]})
             if path in ('/api/workflow/tactile-series', '/api/workflow/input-details'):
                 from workflow_capture_inputs import tactile_preview

@@ -42,7 +42,7 @@ def stereo_pose(value):
     return transform
 
 
-def checked_edges(payload, rows):
+def checked_edges(payload, rows, *, head_stereo_sha=None):
     if not isinstance(payload, list) or len(payload) > len(rows) * (len(rows) - 1) // 2:
         raise ValueError('标签关系格式无效')
     edges, splits, generations = {}, {}, set()
@@ -64,6 +64,8 @@ def checked_edges(payload, rows):
                 stamp, generation = sample.get('deviceNs'), sample.get('generation')
                 if type(generation) is not int or not isinstance(stamp, str) or not stamp.isdigit() or len(stamp) > 20:
                     raise ValueError('双目曝光记录无效')
+                if sample.get('headStereoSha256') != head_stereo_sha:
+                    raise ValueError('双目标定档已切换，请重新开始校正')
                 exposure = generation, int(stamp)
                 if splits.setdefault(exposure, role) != role:
                     raise ValueError('拟合与核验必须使用不同曝光')
@@ -127,10 +129,10 @@ def summarize(errors):
                 maxMm=max(value['mm'] for value in errors), maxDeg=max(value['deg'] for value in errors))
 
 
-def fit(rows, reference, payload):
+def fit(rows, reference, payload, *, head_stereo_sha=None):
     if type(reference) is not int or reference not in rows or len(rows) < 2:
         raise ValueError('请选择一个参考标签，档案至少需要两个标签')
-    edges = checked_edges(payload, rows)
+    edges = checked_edges(payload, rows, head_stereo_sha=head_stereo_sha)
     baseline = {key: _matrix(marker_layout.marker_in_wrist(row)) for key, row in rows.items()}
     learned = {key: np.stack([np.linalg.inv(a) @ b for a, b in entry['fit']]) for key, entry in edges.items()}
     start = initial_mounts(reference, baseline[reference], learned)

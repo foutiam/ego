@@ -10,14 +10,19 @@ them in hardware. The mapping from glove raw time to the camera (visual) time li
 (station_default: visual_s = raw_s + offsetMs / 1000).
 """
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import datetime
 import hashlib
 import json
 from pathlib import Path
 
+from ego_hand.clock import bridge_mono_ns, hand_shape_mono_ns, hand_shape_time_s
+
 ROOT = Path(__file__).resolve().parents[2]
-STATION_FILE = ROOT / 'outputs/capture-station/glove-clock-station.json'
+STATION_FILE = _data_root.data_workspace() / 'outputs/capture-station/glove-clock-station.json'
 SCHEMA = 'ego-glove-clock-station-v1'
 
 
@@ -112,13 +117,6 @@ def wall_to_mono(session, *, stream='glove', index_bytes=None):
     return dict(wallMinusMonoNs=base + int(round(c0)), driftNsPerS=float(slope), monoRefNs=ref, pairs=int(len(r)))
 
 
-def bridge_mono_ns(bridge_timestamp_sec, mapping):
-    """bridge_timestamp_sec (host wall clock at the glove frame push) on the host mono clock."""
-    wall = float(bridge_timestamp_sec) * 1e9
-    mono = wall - mapping['wallMinusMonoNs']
-    return int(round(mono - mapping['driftNsPerS'] * (mono - mapping['monoRefNs']) / 1e9))
-
-
 def hand_shape_alignment(session, *, station_path=STATION_FILE):
     """handShape.clockAlignment for any capture recording (no recording-id gate). None without a station
     sdkHandShape (basis bridge_timestamp_sec) or a wall/mono mapping: readers then keep host_mono_ns."""
@@ -174,17 +172,3 @@ def session_hand_shape_clock(session, *, station_path=STATION_FILE):
     if hit is None or hit[0] != stamp:
         hit = _SESSION_CLOCKS[key] = (stamp, hand_shape_alignment(session, station_path=station_path))
     return hit[1]
-
-
-def hand_shape_mono_ns(record, clock):
-    """A skeleton record's time on the glove receipt mono clock (ns): bridge basis + offset under `clock`
-    (a handShape.clockAlignment), else its host_mono_ns (old behaviour). None when neither is usable."""
-    if clock and record.get('bridge_timestamp_sec') is not None:
-        return bridge_mono_ns(record['bridge_timestamp_sec'], clock['wallToMono']) + int(round(clock['offsetMs'] * 1e6))
-    return int(record['host_mono_ns']) if record.get('host_mono_ns') is not None else None
-
-
-def hand_shape_time_s(record, start_mono_ns, clock):
-    """Recording seconds of a skeleton record (see hand_shape_mono_ns); None when it has no usable stamp."""
-    ns = hand_shape_mono_ns(record, clock)
-    return None if ns is None else (ns - int(start_mono_ns)) / 1e9

@@ -1,0 +1,25 @@
+{
+  "id": "06",
+  "title": "Object model library",
+  "inputs": [
+    {
+      "name": "meshFile",
+      "relpath": "inputs/{meshFile}"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "libraryIndex",
+      "relpath": "outputs/toporetarget-human-pilot-20261026/viewer/objects07/library.json"
+    }
+  ],
+  "entry": "nodes/06/entry.py",
+  "env": "ego-main",
+  "defaultCompute": "local",
+  "remoteCapable": false,
+  "gpu": {
+    "required": false,
+    "minMemGB": 0
+  },
+  "status": "active"
+}

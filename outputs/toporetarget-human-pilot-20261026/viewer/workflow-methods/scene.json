@@ -1,0 +1,8 @@
+{
+  "node": "scene",
+  "inputs": ["recording", "support", "camera"],
+  "outputs": ["targetScene"],
+  "methods": {
+    "pipeline_scene_config": {"label": "配置环境与初态", "channel": "published", "mode": "configure", "inputs": [], "outputs": ["targetScene"]}
+  }
+}

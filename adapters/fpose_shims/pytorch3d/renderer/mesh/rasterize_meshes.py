@@ -1,0 +1,1 @@
+from pytorch3d._placeholder import placeholder_function as barycentric_coordinates

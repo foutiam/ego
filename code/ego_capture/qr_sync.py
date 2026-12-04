@@ -1,11 +1,16 @@
 """Estimate optical clock mappings while preserving the recorded glove clock."""
 from __future__ import annotations
 
+from bisect import bisect_left
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
+import os
 from pathlib import Path
 import re
 from statistics import median
+from threading import local
 
 import av
 import cv2
@@ -47,50 +52,84 @@ def read_code(detector, image):
 
 
 def read_code_full(detector, image, aruco=None):
-    """read_code at the recorded resolution (no 1280 px cap), then on 2-4x upscaled crops around a located QR quad,
-    then with the ArUco-based detector. Small codes in a 1920x1080 ego frame (~70 px) need this."""
+    """Read native pixels, retaining the located quad for the small-code crop retries."""
     if image is None:
         return None
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
-    candidates = [gray]
-    try:
-        found, quad = detector.detect(gray)
-    except cv2.error:
-        found, quad = False, None
-    if found and quad is not None:
-        pts = quad.reshape(-1, 2)
-        (x0, y0), (x1, y1) = pts.min(0).astype(int), pts.max(0).astype(int)
-        margin = max(20, int(0.4 * max(x1 - x0, y1 - y0)))
-        crop = gray[max(0, y0 - margin):y1 + margin, max(0, x0 - margin):x1 + margin]
-        if crop.size:
-            candidates += [cv2.resize(crop, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC) for f in (2, 3, 4)]
-    for candidate in candidates:
-        for reader in (detector, aruco):
-            if reader is None:
-                continue
-            try:
-                value = reader.detectAndDecode(candidate)[0]
-            except cv2.error:
-                continue
-            match = QR_PATTERN.fullmatch(value or '')
-            if match:
-                display, clock_ms, rtt_ms = match.groups()
-                return display, int(clock_ms) / 1000, int(rtt_ms)
-    return None
 
+    def decode(reader, pixels, *, locate_on_error=False):
+        try:
+            value, quad, _ = reader.detectAndDecode(pixels)
+        except cv2.error:
+            if locate_on_error:
+                try:
+                    found, quad = reader.detect(pixels)
+                    if found:
+                        return None, quad
+                except cv2.error:
+                    pass
+            return None, None
+        match = QR_PATTERN.fullmatch(value or '')
+        if not match:
+            return None, quad
+        display, clock_ms, rtt_ms = match.groups()
+        return (display, int(clock_ms) / 1000, int(rtt_ms)), quad
+
+    code, quad = decode(detector, gray, locate_on_error=True)
+    if code:
+        return code
+    if aruco is not None:
+        code, _ = decode(aruco, gray)
+        if code:
+            return code
+    if quad is None or not quad.size:
+        return None
+
+    pts = quad.reshape(-1, 2)
+    (x0, y0), (x1, y1) = pts.min(0).astype(int), pts.max(0).astype(int)
+    margin = max(20, int(0.4 * max(x1 - x0, y1 - y0)))
+    crop = gray[max(0, y0 - margin):y1 + margin, max(0, x0 - margin):x1 + margin]
+    if crop.size:
+        for factor in (2, 3, 4):
+            pixels = cv2.resize(crop, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+            for reader in (detector, aruco):
+                if reader is not None:
+                    code, _ = decode(reader, pixels)
+                    if code:
+                        return code
+    return None
 
 FULL_RES_WINDOW_S = 0.3
 FULL_RES_MAX_WINDOWS = 40
 
 
-def full_resolution_rescan(folder, rows, located, progress):
-    """For a camera with fewer than 3 distinct timecodes from the preview scan: decode the recorded full-resolution
-    frames (camera.bin, HEVC) within FULL_RES_WINDOW_S of every preview frame where a QR quad was located but not
-    read, and read them with read_code_full. Adds rows (device_s, display, clock, rtt). Never writes images."""
+def _scan_in_order(exposures, read, workers, check, *, thread_name):
+    if workers == 1:
+        for exposure in exposures:
+            check()
+            yield read(exposure)
+        return
+
+    # Limit the queued work and consume the results in exposure order.
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=thread_name) as pool:
+        pending = deque()
+        for exposure in exposures:
+            check()
+            pending.append(pool.submit(read, exposure))
+            if len(pending) == 2 * workers:
+                yield pending.popleft().result()
+        while pending:
+            check()
+            yield pending.popleft().result()
+
+
+def full_resolution_rescan(folder, rows, located, progress, *, decoded_frames=None):
+    """Read native pixels near preview frames with a located but undecodable QR."""
     need = [cam for cam in (0, 1) if len({r[2] for r in rows[cam]}) < 3 and located[cam]]
     if not need:
         return rows
     from .hevc_frames import decode_pairs, packet_index, stereo_pairs
+
     index = packet_index(folder)
     if index is None:
         return rows
@@ -101,65 +140,101 @@ def full_resolution_rescan(folder, rows, located, progress):
             windows[-1][1] = t + FULL_RES_WINDOW_S
         else:
             windows.append([t - FULL_RES_WINDOW_S, t + FULL_RES_WINDOW_S])
-    pairs, packets = stereo_pairs(index)
-    detector, aruco = cv2.QRCodeDetector(), getattr(cv2, 'QRCodeDetectorAruco', lambda: None)()
-    progress('全分辨率复查头戴双目时间码…')
+    windows = windows[:FULL_RES_MAX_WINDOWS]
+    window_ends = [hi for _, hi in windows]
+
+    def inside(time_s):
+        i = bisect_left(window_ends, time_s)
+        return i < len(windows) and windows[i][0] <= time_s
+
+    pairs, packets = stereo_pairs(index, inside)
+    if not pairs:
+        return rows
+    progress(f'全分辨率复查头戴双目时间码 · 0 / {len(pairs)} 帧')
     check = getattr(progress, 'check_cancelled', lambda: None)
-    for lo, hi in windows[:FULL_RES_MAX_WINDOWS]:
-        window = [p for p in pairs if lo <= p['t_s'] <= hi]
-        if not window:
-            continue
-        for pair, left, right in decode_pairs(folder, window, packets, native=True):
-            check()
-            for cam, image, ns in ((0, left, pair['device_ns']), (1, right, pair.get('right_device_ns'))):
-                if cam not in need or image is None or not ns:
-                    continue
-                code = read_code_full(detector, image, aruco)
-                if code:
-                    rows[cam].append((int(ns) / 1e9, *code))
+    exposures = (decoded_frames.pairs(pairs) if decoded_frames is not None and decoded_frames.covers(pairs)
+                 else decode_pairs(folder, pairs, packets, native=True, check=check))
+    readers = local()
+
+    def read_exposure(exposure):
+        pair, left, right = exposure
+        if not hasattr(readers, 'detector'):
+            readers.detector = cv2.QRCodeDetector()
+            readers.aruco = getattr(cv2, 'QRCodeDetectorAruco', lambda: None)()
+        result = []
+        for cam, image, ns in ((0, left, pair['device_ns']), (1, right, pair.get('right_device_ns'))):
+            if cam not in need or image is None or not ns:
+                continue
+            code = read_code_full(readers.detector, image, readers.aruco)
+            if code:
+                result.append((cam, (int(ns) / 1e9, *code)))
+        return result
+
+    def accept(count, found):
+        for cam, reading in found:
+            rows[cam].append(reading)
+        if count == len(pairs) or count % 25 == 0:
+            progress(f'全分辨率复查头戴双目时间码 · {count} / {len(pairs)} 帧')
+
+    workers = max(1, min(4, (os.cpu_count() or 4) // 8, len(pairs) // 32))
+    results = _scan_in_order(exposures, read_exposure, workers, check, thread_name='ego-qr-native')
+    for count, found in enumerate(results, 1):
+        accept(count, found)
     return rows
 
-
-def ego_observations(folder, duration, progress):
+def ego_observations(folder, duration, progress, *, decoded_frames=None):
     rows = [[], []]
     located = [[], []]
     next_time = [-math.inf, -math.inf]
-    detector = cv2.QRCodeDetector()
+    readers = local()
     index = folder / 'derived/frames.jsonl'
     if not index.is_file():
         raise ValueError('请先整理录制，生成保留双目设备时间戳的预览帧')
     progress('扫描头戴双目时间码…')
     check = getattr(progress, 'check_cancelled', lambda: None)
+
+    def selected_frames():
+        with index.open(encoding='utf-8-sig') as stream:
+            for line in stream:
+                frame = json.loads(line)
+                cam, time_s = frame['cam'], frame['t_s']
+                if cam not in (0, 1) or time_s < next_time[cam]:
+                    continue
+                next_time[cam] = time_s + sample_interval(time_s, duration)
+                yield frame
+
+    def read_preview(frame):
+        image = frame['image']
+        if not re.fullmatch(rf'cam{frame["cam"]}/[0-9]+[.]jpg', image):
+            return frame, None, False
+        filename = folder / 'derived' / image
+        if not filename.is_file():
+            return frame, None, False
+        pixels = cv2.imdecode(np.fromfile(filename, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if not hasattr(readers, 'detector'):
+            readers.detector = cv2.QRCodeDetector()
+        code = read_code(readers.detector, pixels)
+        found = False
+        if code is None and pixels is not None:
+            try:
+                found = readers.detector.detect(pixels)[0]
+            except cv2.error:
+                pass
+        return frame, code, found
+
+    workers = max(1, min(4, (os.cpu_count() or 4) // 8))
+    results = _scan_in_order(selected_frames(), read_preview, workers, check, thread_name='ego-qr-preview')
     last_progress = -math.inf
-    with index.open(encoding='utf-8-sig') as stream:
-        for line in stream:
-            frame = json.loads(line)
-            cam = frame['cam']
-            time_s = frame['t_s']
-            if cam not in (0, 1) or time_s < next_time[cam]:
-                continue
-            check()
-            next_time[cam] = time_s + sample_interval(time_s, duration)
-            if duration and time_s >= last_progress + 2:
-                progress(f'扫描头戴双目时间码 · {min(100, max(0, 100*time_s/duration)):.0f}%')
-                last_progress = time_s
-            image = frame['image']
-            if not re.fullmatch(rf'cam{cam}/[0-9]+[.]jpg', image):
-                continue
-            filename = folder / 'derived' / image
-            if not filename.is_file():
-                continue
-            pixels = cv2.imdecode(np.fromfile(filename, dtype=np.uint8), cv2.IMREAD_COLOR)
-            code = read_code(detector, pixels)
-            if code:
-                rows[cam].append((frame['device_ns'] / 1e9, *code))
-            elif pixels is not None:
-                try:
-                    if detector.detect(pixels)[0]:
-                        located[cam].append(float(time_s))      # a QR quad is there but too small to read here
-                except cv2.error:
-                    pass
-    return full_resolution_rescan(folder, rows, located, progress)
+    for frame, code, found in results:
+        cam, time_s = frame['cam'], frame['t_s']
+        if duration and time_s >= last_progress + 2:
+            progress(f'扫描头戴双目时间码 · {min(100, max(0, 100*time_s/duration)):.0f}%')
+            last_progress = time_s
+        if code:
+            rows[cam].append((frame['device_ns'] / 1e9, *code))
+        elif found:
+            located[cam].append(float(time_s))      # a QR quad is there but too small to read here
+    return full_resolution_rescan(folder, rows, located, progress, decoded_frames=decoded_frames)
 
 
 def sample_interval(time_s, duration):
@@ -383,12 +458,69 @@ def analyze(folder, videos=(), progress=lambda _: None, *, publish=True):
     return report
 
 
-def analyze_recording(folder, progress):
-    """Automatically examine every source recorded in this session."""
+def _live_exo_roles(meta):
     from .live_exo import ROLES
 
+    configured = (meta.get('capture_sources') or {}).get('exo', {})
+    saved = meta.get('exo_live', {})
+    return [(number, role) for number, role in enumerate(ROLES, 1) if role in configured or role in saved]
+
+
+def _automatic_scan_inputs(folder, meta):
+    """Identify the immutable inputs that produced an automatic scan report."""
+    from .hevc_frames import packet_index
+
+    def signature(path):
+        try:
+            stat = path.stat() if path is not None else None
+        except OSError:
+            stat = None
+        return [stat.st_size, stat.st_mtime_ns] if stat is not None else None
+
+    sides = meta.get('glove_sides', ['left'])
+    glove = 'glove_right' if sides == ['right'] else 'glove'
+    files = ('camera.bin', 'camera-reads.csv', 'channels.json', 'derived/frames.jsonl',
+             'derived/' + glove + '_signals.npz')
+    basis = {'recordingClock': [meta['start_mono_ns'], meta['duration_s']],
+             'pauses': [meta.get('excludedRanges'), meta.get('pauseStartedAtS')],
+             'gloveSides': sides,
+             'files': {name: signature(folder / name) for name in files},
+             'packetIndex': signature(packet_index(folder)),
+             'exo': {}}
+    for _, role in _live_exo_roles(meta):
+        row = meta.get('exo_live', {}).get(role, {})
+        name = f'exo-live/{role}-live.mp4'
+        basis['exo'][role] = [row.get('status'), row.get('video')]
+        basis['files'][name] = signature(folder / name)
+    return basis
+
+
+def automatic_report_is_current(folder, report, *, report_mtime_ns=None):
+    folder = Path(folder)
+    if (not isinstance(report, dict) or report.get('schema') != 'ego-qr-clock-v1'
+            or report.get('session_id') != folder.name):
+        return False
+    try:
+        meta, _, _ = recording_time(folder)
+        basis = _automatic_scan_inputs(folder, meta)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    previous = report.get('inputBasis')
+    if previous is not None:
+        return previous == basis
+    expected = 2 + len(basis['exo'])
+    if report.get('expected_cameras', expected) != expected:
+        return False
+    # Local legacy reports predate the signature. Reject known source changes.
+    return report_mtime_ns is None or all(not stamp or stamp[1] <= report_mtime_ns
+                                          for stamp in basis['files'].values())
+
+
+def analyze_recording(folder, progress, *, decoded_frames=None):
+    """Automatically examine every source recorded in this session."""
     folder = Path(folder)
     meta, start, duration = recording_time(folder)
+    input_basis = _automatic_scan_inputs(folder, meta)
     outcomes, models = [], {}
 
     def assess(name, basis, rows, error=None):
@@ -409,7 +541,7 @@ def analyze_recording(folder, progress):
         outcomes.append(outcome)
 
     try:
-        ego_rows = ego_observations(folder, duration, progress)
+        ego_rows = ego_observations(folder, duration, progress, decoded_frames=decoded_frames)
         try:
             shared, std_us, median_us = stereo_shared_clock(folder)
         except (OSError, ValueError, KeyError):
@@ -450,9 +582,7 @@ def analyze_recording(folder, progress):
         for cam in range(2):
             assess(f'Ego CAM{cam}', 'device_timestamp_seconds', [], str(exc))
 
-    for number, role in enumerate(ROLES, 1):
-        if role not in (meta.get('capture_sources') or {}).get('exo', {}) and role not in meta.get('exo_live', {}):
-            continue
+    for number, role in _live_exo_roles(meta):
         name = f'EXO {number}'
         asset = meta.get('exo_live', {}).get(role, {})
         path = folder / 'exo-live' / f'{role}-live.mp4'
@@ -486,12 +616,13 @@ def analyze_recording(folder, progress):
               else 'offset_only' if models else 'host_receipt')
     report = clock_report(folder, display, list(models.values()), glove)
     report.update(status=status, method='automatic_session_sources', outcomes=outcomes,
-                  drift_aligned_cameras=count, expected_cameras=len(outcomes))
+                  drift_aligned_cameras=count, expected_cameras=len(outcomes),
+                  inputBasis=input_basis)
     dump_json(folder / 'derived' / AUTO_REPORT, report)
     return report
 
 
-EXO_SUFFIXES = {'.mp4', '.mov', '.m4v'}
+EXO_SUFFIXES = {'.mp4', '.mov', '.m4v', '.webm'}
 
 
 def exo_catalog(directory):

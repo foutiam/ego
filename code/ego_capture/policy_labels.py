@@ -1,5 +1,8 @@
 """Read provenance-bound contact suggestions from completed native 04 replay."""
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import hashlib
 from pathlib import Path
@@ -11,14 +14,14 @@ import numpy as np
 from workflow_segments import ROOT, Segments, read
 from visuotactile.storage import dump_json
 
-OUTPUTS = ROOT / 'outputs'
+OUTPUTS = _data_root.data_workspace() / 'outputs'
 BASE = OUTPUTS / 'source-physics-20261031'
 FINGERS = ('thumb', 'index', 'middle', 'ring', 'little')
 REVIEW_LOCK = Lock()
 
 
 def _review_file(segment, trace_sha):
-    directory = ROOT / 'data/ego/derived' / segment.recording_id / 'policy-annotations'
+    directory = _data_root.data_workspace() / 'data/ego/derived' / segment.recording_id / 'policy-annotations'
     if directory.resolve() != directory or not re.fullmatch('[a-f0-9]{64}', trace_sha):
         raise ValueError('标注保存路径或执行指纹无效')
     return directory / f'{segment.revision}-{trace_sha}.json'
@@ -111,7 +114,7 @@ def policy_labels(identity):
                         continue
                     report = (OUTPUTS / asset).resolve()
                     runs = (BASE / 'runs' / index.stem).resolve()
-                    if report.name != 'candidate-window-report.json' or not report.is_relative_to(runs) or not report.is_file():
+                    if report.name != 'candidate-window-report.json' or not _data_root.within(report, runs) or not report.is_file():
                         continue
                     matches.append((report.stat().st_mtime_ns, report, index.stem))
         except (OSError, ValueError, TypeError, KeyError):
@@ -129,9 +132,9 @@ def policy_labels(identity):
             if replay.get('rollout', {}).get('actualExecuted') is not True:
                 continue
             trace = replay['traces'].get('continuous') or replay['traces'].get('candidate')
-            states = Path(trace['states']).resolve()
-            evidence = Path(trace['evidence']).resolve()
-            if (not all(file.is_relative_to(path.parent) for file in (states, evidence))
+            states = _data_root.resolve(trace['states']).resolve()
+            evidence = _data_root.resolve(trace['evidence']).resolve()
+            if (not all(_data_root.within(file, path.parent) for file in (states, evidence))
                     or file_sha(states) != trace['statesSha256'] or file_sha(evidence) != trace['evidenceSha256']):
                 continue
             native_evidence = read(evidence)

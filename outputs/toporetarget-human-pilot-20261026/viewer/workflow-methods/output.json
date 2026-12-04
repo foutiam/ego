@@ -1,0 +1,10 @@
+{
+  "node": "output",
+  "inputs": ["recording", "sourceMotion", "targetMotion", "variantMotion"],
+  "outputs": ["export"],
+  "methods": {
+    "robot_episode": {"label": "机器人动作与模拟触觉", "channel": "published", "mode": "export", "inputs": [], "optionalInputs": ["targetMotion", "variantMotion"], "outputs": ["export"]},
+    "interaction": {"label": "人类交互表征", "channel": "published", "mode": "export", "inputs": ["sourceMotion"], "outputs": ["export"]},
+    "workflow": {"label": "流程配置与来源", "channel": "published", "mode": "export", "inputs": [], "outputs": ["export"]}
+  }
+}

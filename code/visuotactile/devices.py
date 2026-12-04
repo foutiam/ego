@@ -1,10 +1,13 @@
-# Provenance: working copy synced 2026-09-16 from D:/diss/prj/code/visuotactile/devices.py
+# Provenance: working copy synced 2026-09-16 from code/visuotactile/devices.py
 # (uncommitted working tree there; origin of the 8776 probe prototype). This copy is the
 # maintained version for the transparent-depth direction; design extensions applied here
 # only (full-frame discovery scan, bidirectional/z-score criteria, rest control, fixed
 # position enum). The prj checkout is read-only for this direction and is NOT modified.
 from __future__ import annotations
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 import collections
 import base64
 import json
@@ -22,10 +25,11 @@ import cv2
 import numpy as np
 import serial
 from serial.tools import list_ports
-from .protocol import (VisioDecoder, GloveDecoder, decode_frame, decode_pressure, glove_side, protobuf, first,
+from .protocol import (VisioDecoder, GloveDecoder, decode_frame, decode_emf, decode_pressure, glove_side, protobuf, first,
                        string, camera_calibration, frame_transform, command,
                        PRESSURE_OFFSET, PRESSURE_SIZE, glove_analysis_view)
 from .pose import HandPose, jpeg_preview
+from .emf_hemisphere import HemisphereCheck
 from . import ego_imu
 from .skeleton_stream import skeleton_record
 from .storage import Session, dump_json, safe_id
@@ -121,7 +125,7 @@ class VideoDecoder:
 
 class Devices:
     def __init__(self, config):
-        self.config=config;self.root=Path(config['output_root']);self.root.mkdir(parents=True,exist_ok=True)
+        self.config=config;self.root=_data_root.resolve(config['output_root']);self.root.mkdir(parents=True,exist_ok=True)
         self.lock=threading.RLock();self.stop=threading.Event();self.threads=[];self.session=None
         self.state={'camera':{'connected':False,'message':'等待连接双目相机'},
                     'glove':{'connected':False,'message':'等待连接左手手套'},
@@ -170,6 +174,7 @@ class Devices:
         # dropping short presses between polls.
         self.touch_seq=collections.deque(maxlen=600);self.touch_counter=0
         self.last_glove_ui=0.;self.last_pose_ns=-1
+        self.emf_hemisphere=HemisphereCheck()   # live EMF hemisphere lock check (2026-12-01, emf_hemisphere.py)
         # Rolling encode timestamps per camera for honest preview-fps readout.
         self.preview_times_lock=threading.Lock()
         self.preview_times=[collections.deque(maxlen=64),collections.deque(maxlen=64)]
@@ -184,6 +189,7 @@ class Devices:
         self.mcal_last=None
         self.skeleton_history=collections.deque(maxlen=512)
         self.retarget_process=None;self.retarget_thread=None;self.retarget_lock=threading.Lock();self.retarget_timestamp=0.0
+        self.retarget_job = None
         try:
             p=self.probe_root/'motion-calibration.json'
             if p.exists():self.mcal_last=json.loads(p.read_text(encoding='utf-8'))
@@ -218,22 +224,27 @@ class Devices:
             return
         try:
             log=self.root/'logs';log.mkdir(parents=True,exist_ok=True)
-            stderr=(log/'qnbot-retarget-bridge.err.log').open('a',encoding='utf-8')
-            self.retarget_process=subprocess.Popen(
-                argv,
-                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=stderr,
-                # errors='replace': the vendor runtime encodes its stdout with the
-                # Windows ANSI codepage (gbk on this machine), so a single non-ASCII
-                # byte from the bridge used to raise UnicodeDecodeError inside
-                # _read_retarget_output and kill that thread, silently freezing every
-                # later joint_command/skeleton_pose/calibration_state. The bridge now
-                # emits ASCII-only JSON as well; this keeps a future stray byte from
-                # taking the whole channel down.
-                text=True,encoding='utf-8',errors='replace',bufsize=1)
-            self.retarget_thread=threading.Thread(target=self._read_retarget_output,
-                                                   name='qnbot-retarget-output',daemon=True)
+            with (log/'qnbot-retarget-bridge.err.log').open('a', encoding='utf-8') as stderr:
+                # Tolerate non-UTF-8 bytes from the vendor runtime's stdout.
+                process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=stderr, text=True, encoding='utf-8', errors='replace',
+                                           bufsize=1)
+            if sys.platform == 'win32' and not native:
+                from ego_capture.bridge_process import WindowsBridgeJob
+
+                try:
+                    self.retarget_job = WindowsBridgeJob(process)
+                except OSError:
+                    process.kill()
+                    process.wait(timeout=3)
+                    process.stdin.close()
+                    process.stdout.close()
+                    raise
+            self.retarget_process = process
+            self.state['glove']['retargeting_status'] = 'starting'
+            self.retarget_thread = threading.Thread(target=self._read_retarget_output,
+                                                    name='qnbot-retarget-output', daemon=True)
             self.retarget_thread.start()
-            self.state['glove']['retargeting_status']='starting'
         except OSError as exc:
             self.state['glove']['retargeting_status']=f'SDK unavailable: {exc}'
 
@@ -426,6 +437,9 @@ class Devices:
             self.touch_seq.clear()
             self.contact, self.contact_count = False, 0
             self.last_glove_ui = 0.
+            self.emf_hemisphere = HemisphereCheck()
+        else:
+            self.emf_hemisphere_right = HemisphereCheck()
 
     def _find_port(self, kind):
         override=self.config.get(kind+'_port_override')
@@ -539,6 +553,13 @@ class Devices:
                 with self.lock:
                     if generation == self.serial_generation[kind]:
                         self.state[kind]['pressure'] = decode_pressure(frames[-1]).tolist()
+                        # Right glove: same live EMF hemisphere spot check, about once per second on the newest
+                        # frame only (the EMF is decoded only when a check is due).
+                        now = time.monotonic()
+                        check = self.__dict__.get('emf_hemisphere_right') or self.__dict__.setdefault(
+                            'emf_hemisphere_right', HemisphereCheck())
+                        if check.due(now):
+                            self._hemisphere_update(kind, check, decode_emf(frames[-1]), now)
             return
         for msg in parser.feed(data,host,mono):
             if generation!=self.serial_generation[kind]:break
@@ -877,7 +898,22 @@ class Devices:
                                            score=score,baseline_ready=self.baseline is not None,calibrating=bool(self.baseline_until),
                                            pressure_baseline_ready=self.pressure_baseline is not None,
                                            emf=emf,pressure=pressure.tolist())
+                # EMF hemisphere: one spot check about once per second on this (already decoded) frame; the verdict
+                # object changes only on a transition and rides the existing polls as glove.emf_hemisphere
+                check=self.__dict__.get('emf_hemisphere') or self.__dict__.setdefault('emf_hemisphere',HemisphereCheck())
+                if check.due(now):self._hemisphere_update('glove',check,emf,now)
                 self.last_glove_ui=now
+
+    def _hemisphere_update(self, kind, check, emf, now):
+        """Caller holds self.lock. Publishes the verdict as state[kind].emf_hemisphere and, while recording, logs
+        each transition as a session event so QC can find the affected span."""
+        if check.update(emf, now) or 'emf_hemisphere' not in self.state[kind]:
+            verdict=check.state()
+            self.state[kind]['emf_hemisphere']=verdict
+            if self.session and verdict.get('ok') is not None:
+                self.session.event('emf_hemisphere_suspect' if verdict['ok'] is False else 'emf_hemisphere_ok',
+                                   side='left' if kind=='glove' else 'right',
+                                   fingers=list(verdict.get('suspectFingers') or []),meanZ=verdict.get('meanZ'))
 
     def calibration_record(self):
         """Per-session provenance: reported calibration plus the honest glove
@@ -1027,6 +1063,7 @@ class Devices:
                 fresh = glove.get('connected') and now - glove.get('last_data_mono_ns', 0) <= 3_000_000_000
                 return dict(pressure=glove.get('pressure') if fresh else None,
                             skeleton_ready=bool(fresh and glove.get('skeleton_pose')), stale=not fresh,
+                            emf_hemisphere=glove.get('emf_hemisphere') if fresh else None,
                             message=glove.get('message'))
             return {'glove': compact(g), 'glove_right': compact(right), 'joints': joints}
         out = [[seq, mono, score] for seq, (mono, score) in zip(seqs, samples) if seq > cursor]
@@ -1043,6 +1080,7 @@ class Devices:
                          'calibrating':g.get('calibrating'),
                          'finger_scores':g.get('finger_scores'),
                          'emf':g.get('emf'),
+                         'emf_hemisphere':g.get('emf_hemisphere'),
                          'pressure':g.get('pressure'),
                          'joint_command':g.get('joint_command'),
                          'retargeting_status':g.get('retargeting_status'),
@@ -1090,16 +1128,44 @@ class Devices:
                         reason=f'{kind}数据停止超过5秒';break
             if reason:self.stop_recording(reason)
 
-    def close(self):
-        self.stop.set();self.replay_stop.set();self.stop_recording('查看器关闭')
-        if self.retarget_process is not None:
+    def _stop_retarget_bridge(self):
+        process = self.retarget_process
+        if process is None:
+            return
+        self.retarget_process = None
+
+        def send_stop():
+            # The SDK can stop reading while a writer holds the pipe lock.
             try:
-                if self.retarget_process.stdin:
-                    self.retarget_process.stdin.write('{"kind":"stop"}\n');self.retarget_process.stdin.flush()
-                self.retarget_process.wait(timeout=3)
-            except (BrokenPipeError,OSError,subprocess.TimeoutExpired):
-                self.retarget_process.kill()
-        for t in self.threads:t.join(timeout=2)
+                with self.retarget_lock:
+                    process.stdin.write('{"kind":"stop"}\n')
+                    process.stdin.flush()
+            except (OSError, ValueError):
+                pass
+
+        try:
+            if process.stdin is not None and process.poll() is None:
+                threading.Thread(target=send_stop, name='qnbot-retarget-stop', daemon=True).start()
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+        finally:
+            if self.retarget_job is not None:
+                self.retarget_job.close()
+                self.retarget_job = None
+        if self.retarget_thread is not None:
+            self.retarget_thread.join(timeout=2)
+
+    def close(self):
+        self.stop.set()
+        self.replay_stop.set()
+        try:
+            self.stop_recording('查看器关闭')
+        finally:
+            self._stop_retarget_bridge()
+        for t in self.threads:
+            t.join(timeout=2)
 
     # ---- operator-driven channel localization probe -------------------------
     # Goal: map the 12 extracted byte channels to glove positions using real

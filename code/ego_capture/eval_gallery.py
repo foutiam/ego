@@ -17,6 +17,9 @@ Provenance and semantics:
     never cherry-picked; skipped entries are recorded in the manifest.
 """
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import hashlib
 import json
@@ -28,14 +31,14 @@ import numpy as np
 from ego_capture import depth_model as dm
 
 UPSTREAM = dm.ROOT / 'code/iebins-upstream'
-GALLERY_ROOT = dm.ROOT / 'outputs/capture-station/depth_eval_gallery'
+GALLERY_ROOT = dm._data_root.data_workspace() / 'outputs/capture-station/depth_eval_gallery'
 PANEL_SAMPLES = 4
 
 GALLERY_SOURCES = {
     'nyu': {
         'model_id': 'nyu_official_L',
         'split_file': UPSTREAM / 'data_splits/nyudepthv2_test_files_with_gt.txt',
-        'data_root': dm.ROOT / 'outputs/iebins-repro/datasets/nyu/official_splits/test',
+        'data_root': dm._data_root.data_workspace() / 'outputs/iebins-repro/datasets/nyu/official_splits/test',
         'kb_crop': False,
         'gt_scale': 1000.0,
         'max_depth': 10.0,
@@ -43,7 +46,7 @@ GALLERY_SOURCES = {
     'kitti': {
         'model_id': 'kitti_official_L',
         'split_file': UPSTREAM / 'data_splits/eigen_test_files_with_gt.txt',
-        'data_root': dm.ROOT / 'outputs/iebins-repro/datasets/kitti',
+        'data_root': dm._data_root.data_workspace() / 'outputs/iebins-repro/datasets/kitti',
         'kb_crop': True,
         'gt_scale': 256.0,
         'max_depth': 80.0,

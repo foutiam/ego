@@ -1,0 +1,47 @@
+{
+  "schema": "ego-models-v1",
+  "models": {
+    "sam2.1": {
+      "path": "sam2.1",
+      "source": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/",
+      "license": "Apache-2.0",
+      "redistributable": "yes",
+      "version": "sha256 tiny 7402e0d8..., small 6d1aa6f3..., base_plus a2345aed..., large 2647878d..."
+    },
+    "grounding-dino-base": {
+      "path": "grounding-dino-base",
+      "source": "https://huggingface.co/IDEA-Research/grounding-dino-base",
+      "license": "Apache-2.0",
+      "redistributable": "yes",
+      "version": "model.safetensors sha256 5548f844c928c4b6f411fa8cbcc2bfa8dbbba437cb1d513975519f93c2a9ed21"
+    },
+    "foundationpose": {
+      "path": "../../third_party/FoundationPose-main/weights",
+      "source": "https://drive.google.com/drive/folders/1DFezOAD0oD1BblsXVxqDsl8fj0qzB82i (official link in FoundationPose readme)",
+      "license": "NVIDIA Source Code License (non-commercial)",
+      "redistributable": "no",
+      "version": "see inventory sha256"
+    },
+    "foundation-stereo": {
+      "path": "foundation-stereo",
+      "source": "https://drive.google.com/drive/folders/1VhPebc_mMxWKccrv7pdQLTvXYVcLYpsf (official link in FoundationStereo readme)",
+      "license": "NVIDIA Source Code License (non-commercial)",
+      "redistributable": "no",
+      "version": "sha256 11-33-40 8d7850b9..., 23-51-11 60e79bde..., onnx ced69db6..."
+    },
+    "hy3d": {
+      "path": "hy3d",
+      "source": "https://huggingface.co/tencent/Hunyuan3D-2mini",
+      "license": "Tencent Hunyuan 3D 2.0 Community License",
+      "redistributable": "no",
+      "version": "HF revision f90a0f7df7d5e6f71109cf333f6a95a0ae3194a6 (.cache metadata); weight sha256 see inventory"
+    },
+    "p2p": {
+      "path": "p2p",
+      "source": "https://github.com/cvg/LightGlue/releases/download/v0.1_arxiv/superpoint_v1.pth (lightglue/superpoint.py)",
+      "license": "Magic Leap SuperPoint license (restrictive, non-commercial) per LightGlue README",
+      "redistributable": "no",
+      "version": "sha256 52b67086... (inventory)"
+    }
+  }
+}

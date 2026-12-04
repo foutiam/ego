@@ -20,7 +20,7 @@ let sessions = [];
 let reviewFrames = [], reviewStereoCache = null;
 let reviewExoViews = [], reviewExoKey = '';
 let reviewTaskRange = null, reviewActiveRanges = [], reviewOperatorMarks = [];
-let reviewDraftSource = 'manual', reviewHasAutomatic = false;
+let reviewHasAutomatic = false;
 let reviewQuality = null;   // the selected session's QC block (contact candidates live here)
 let reviewSessionId = '';
 let reviewPlaying = false;
@@ -124,7 +124,13 @@ function setupDescription(setup) {
 // with the station glove-vs-image offset, SDK hand shape on bridge_timestamp_sec minus the station filter lag.
 function renderGloveClock(clock) {
   const index = qcSyncRows.findIndex(([label]) => label === '手套时间');
-  if (index < 0 || /没有可用|待整理/.test(qcSyncRows[index][1])) return;
+  if (index < 0) return;
+  if (clock.scope === 'recording' && clock.description) {
+    qcSyncRows[index] = ['手套时间', clock.description];
+    renderFacts('qcSyncFacts', qcSyncRows);
+    return;
+  }
+  if (/没有可用|待整理/.test(qcSyncRows[index][1])) return;
   const ms = value => Number.isFinite(value) ? (value > 0 ? '+' : '') + value + ' ms' : '—';
   const pending = value => value ? '已确认' : '待确认';
   qcSyncRows[index] = ['手套时间', clock.error ? '工位手套时钟读取失败 · ' + clock.error : [
@@ -286,7 +292,7 @@ $('qcParamApply').addEventListener('click', () => {
       const out = await post('/api/session/parameters', {session_id:id, changes});
       $('qcParamStatus').textContent = '已应用（备份：' + out.backup + '），正在重新整理；完成后「空间配准」一行会显示重写了几段交付。';
       qcParamDraft = {}; renderParamDiff();
-      void loadSessions().catch(() => {});
+      void loadSessions({afterChange:true}).catch(() => {});
       await pollState();
     } catch (error) {
       $('qcParamStatus').textContent = '应用失败 · ' + error.message;
@@ -354,7 +360,7 @@ function qrOutcome(camera) {
   return label + ' · ' + camera.observations + ' 个时间码' + residual;
 }
 
-const qcStages = [['preview','回放与触觉'], ['spatial','空间配准'], ['timing','二维码与时间对齐']];
+const qcStages = [['preview','回放与触觉'], ['spatial','空间配准'], ['exo','EXO 腕部'], ['timing','二维码与时间对齐']];
 const playableRecording = record => Boolean(record?.quality || record?.preview_quality);
 
 // 2026-11-30: the spatial stage breakdown (worldPreparation.timing from workflow_alignment.prepare_recording_world).
@@ -388,6 +394,7 @@ function renderQcStages(stages) {
   for (const [name] of qcStages) {
     const stage = stages[name];
     const row = $('qc-stage-' + name);
+    row.hidden = name === 'exo' && !stage;
     row.dataset.state = stage?.status || 'queued';
     const seconds = Number.isFinite(stage?.elapsedSeconds) ? ' · ' + stage.elapsedSeconds.toFixed(1) + ' 秒' : '';
     const text = stage?.status === 'complete' ? '完成' + seconds + (name === 'spatial' ? spatialTimingText() : '')
@@ -411,7 +418,7 @@ function renderQualityJob(job, pending = false) {
   const failed = ownJob?.status === 'failed';
   const currentIntake = intakeStatus?.session_id === selectedSessionId ? intakeStatus : null;
   const exoPending = currentIntake?.exo_pending || window.intakeExoDirty?.();
-  const reviewPending = !currentIntake || currentIntake.needs_review || exoPending;
+  const reviewPending = !currentIntake || currentIntake.needs_review || currentIntake.import_issue || exoPending;
   const processed = Boolean(record.processed);
   const preview = record.quality || record.preview_quality;
   const hasStereo = preview?.stereo_pairs_paired > 0;
@@ -424,7 +431,7 @@ function renderQualityJob(job, pending = false) {
     : ownJob?.cancel_requested && busy ? '正在取消整理'
     : busy ? (canPlay ? '整理中 · 回放可用' : '正在准备回放')
     : interrupted ? '整理已中断' : cancelled ? '整理已取消' : failed ? '整理失败'
-    : needsReprocess ? '待重新整理' : processed ? '已整理' : '待整理';
+    : currentIntake?.import_issue ? '待补标定' : needsReprocess ? '待重新整理' : processed ? '已整理' : '待整理';
   const inputs = [hasStereo ? '双目可回放' : '缺少双目配对', hasGlove ? '有触觉记录' : '缺少触觉记录'];
   if (currentIntake?.exo_results?.length) inputs.push('EXO ' + currentIntake.exo_results.length + ' 路已对齐');
   $('qualityIntakeSummary').textContent = needsReprocess ? '复核结果或 EXO 选择已更新。'
@@ -432,7 +439,8 @@ function renderQualityJob(job, pending = false) {
   $('qcJobMessage').textContent = offline ? '重新连接后会核对本次整理状态。'
     : busy ? (ownJob?.cancel_requested ? '正在结束当前处理。' : ownJob?.stages ? '' : '正在提交整理…')
     : failed || interrupted || cancelled ? ownJob.message
-    : currentIntake?.needs_review ? '请先在 02 确认或跳过视触复核。'
+    : currentIntake?.import_issue ? currentIntake.import_issue
+    : currentIntake?.needs_review ? '这条旧录制需核对接触帧，可在 02 打开。'
     : exoPending ? 'EXO 正在扫描，可在 02 查看进度。'
     : job?.status === 'running' ? '正在准备录制资料，请稍候。' : '';
   const process = $('process');
@@ -498,7 +506,7 @@ async function loadQualityDetail(id) {
     ['双目主机接收时间差', formatSyncStats(qc?.stereo_pair_receipt_delta_ms)
       + (qc?.stereo_pair_receipt_delta_ms ? ' · 仅为电脑收到数据的时间差（USB 传输排队），不是曝光时间差；配对上限不适用于此项' : '')],
     ['手套时间', alignment?.glove?.source === 'unavailable' ? '没有可用的接收时间记录'
-      : qc ? '按电脑接收时间（展开详情可看工位时钟口径）' : '待整理'],
+      : qc ? '按电脑接收时间（展开详情可看本录制的时钟来源）' : '待整理'],
     ['整理使用的触觉基线', qc?.baseline_source === 'captured_rest_calibration' ? '随录静置基线'
       : qc?.baseline_source === 'first_two_seconds_unverified' ? '用录制前两秒估算，未验证' : '暂无记录']
   ];
@@ -556,40 +564,6 @@ function postReviewSegment(sessionId, name, start, end, category, {label, source
   return post('/api/workflow-segments', {session_id:sessionId, name, start_s:start, end_s:end, category,
     label:label || null, source});
 }
-
-async function publishReviewSegment(sessionId, name, start, end, category, metadata) {
-  const segment = await postReviewSegment(sessionId, name, start, end, category, metadata);
-  notifyEgoCaptureUpdated();
-  if (segment.manualEventsWarning) toast(segment.manualEventsWarning);
-  if (reviewSessionId === sessionId && selectedSessionId === sessionId) {
-    pendingReviewSegment = {session:sessionId, name:segment.segmentId};
-    await loadSessionDetail(sessionId);
-  }
-  return segment;
-}
-
-$('workflowSegmentPublish')?.addEventListener('click', async () => {
-  if (registeringSuggestion) return;
-  const button = $('workflowSegmentPublish');
-  const message = $('workflowSegmentStatus');
-  const start = $('workflowSegmentStart').value;
-  const end = $('workflowSegmentEnd').value;
-  if (!reviewSessionId || reviewSessionId !== selectedSessionId || !start || !end || !$('workflowSegmentName').value.trim()) {
-    message.textContent = '请选择录制并填写片段名和起止时间。';
-    return;
-  }
-  const sessionId = reviewSessionId;
-  button.disabled = true;
-  try {
-    await publishReviewSegment(sessionId, $('workflowSegmentName').value.trim(), Number(start),
-                               Number(end), $('workflowSegmentCategory').value,
-                               {label:$('workflowSegmentLabel').value.trim(), source:reviewDraftSource});
-  } catch (error) {
-    if (selectedSessionId === sessionId) message.textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
-});
 
 /* ---- same-origin guard banner ----
    The 2026-09-17 incident: every button POST failed with a bare 'Origin
@@ -874,17 +848,23 @@ function parsePhoneQrAddress(value) {
   return '';
 }
 let phoneQrShortcut = '';
+let phoneQrPage = null;
+window.addEventListener('phone-page-ready', event => {
+  phoneQrPage = event.detail;
+  renderPhoneQrAddress();
+});
 try {
   phoneQrShortcut = parsePhoneQrAddress(localStorage.getItem(phoneQrSetting));
 } catch { /* The station may run with browser storage disabled. */ }
 $('phoneQrAddress').value = phoneQrShortcut;
 
 function renderPhoneQrAddress() {
-  const active = parsePhoneQrAddress(state?.qr_phone_url);
-  const url = active || phoneQrShortcut;
+  const following = Boolean(phoneQrPage?.enabled);
+  const active = parsePhoneQrAddress(following ? phoneQrPage.url : state?.qr_phone_url);
+  const url = active || (following ? '' : phoneQrShortcut);
   $('phoneQrLinkRow').hidden = !url;
   $('phoneQrMissing').hidden = Boolean(url);
-  $('phoneQrSettings').hidden = Boolean(active);
+  $('phoneQrSettings').hidden = following || Boolean(active);
   if (url) {
     $('phoneQrLink').href = url;
     setCopyableText('phoneQrLink', url);
@@ -1026,7 +1006,6 @@ function renderState() {
      /api/live/meta and /api/live/touch loops, not by this 2 s status poll. */
   if (state.job) renderJob(state.job);
   else $('jobPanel').classList.add('hidden');
-  window.refreshContactCalibration?.();
   if (!$('quality').hidden) renderQualityJob(state.job);
   if (Date.now() - lastImportPoll > 12000) loadImports();
   setCopyableText('outputPath', state.output_root);
@@ -1115,6 +1094,37 @@ function drawPressure(grid) {
   $('pressureValue').textContent = '压感原始值 0–255 · 最大 ' + maximum
     + (residual ? ' · 静置基线残差最大 ' + residualMax + '（3D 图层按残差阈值画接触）'
                 : ' · 未采集静置基线：3D 图层不画接触圆垫');
+}
+
+/* Live EMF hemisphere alarm (2026-12-01, recording 015: the thumb's EMF hemisphere was locked the wrong way at
+   glove power-on for the whole take). The server check (visuotactile/emf_hemisphere.py) publishes
+   glove.emf_hemisphere / glove_right.emf_hemisphere; any suspect finger raises this banner on the live page,
+   before and during recording, until the reading is consistent again. */
+const emfHemisphereSeen = { left: null, right: null };
+const EMF_HEMI_FINGERS = { thumb: '拇指', index: '食指', middle: '中指', ring: '无名指', little: '小指' };
+function renderEmfHemisphere(side, verdict) {
+  if (verdict !== undefined) emfHemisphereSeen[side] = verdict || null;
+  const banner = $('emfHemisphereBanner');
+  if (!banner) return;
+  const lines = [];
+  for (const [key, label] of [['left', '左手套'], ['right', '右手套']]) {
+    const v = emfHemisphereSeen[key];
+    if (!v || v.ok !== false || !Array.isArray(v.suspectFingers) || !v.suspectFingers.length) continue;
+    const names = v.suspectFingers.map(f => EMF_HEMI_FINGERS[f] || f).join('、');
+    lines.push(label + '：' + names + '方向可能锁反（EMF 半球），请重新上电或初始化手套后再录');
+  }
+  const text = lines.join('\n');
+  if (banner.dataset.text === text) return;
+  banner.dataset.text = text;
+  banner.hidden = !text;
+  banner.replaceChildren();
+  if (!text) return;
+  lines.forEach(line => { const b = document.createElement('div'); b.textContent = '⚠ ' + line; banner.append(b); });
+  const hint = document.createElement('small');
+  hint.textContent = (state?.recording ? '正在录制：本段数据该手指位置不可用，建议停止后重新上电再录。' : '')
+    + '重新上电或初始化时手保持静止，放在手套要求的初始姿势。';
+  banner.append(hint);
+  if (!captureHidden()) toast(lines[0], 'warn');
 }
 
 const EMF_FINGERS = ['拇指', '食指', '中指', '无名指', '小指'];
@@ -2458,9 +2468,10 @@ function bindHandView() {
 /* ---- job panel ---- */
 let shownJobCompletion, shownQcPreview;
 function renderJob(job) {
+  window.renderPairedImportJob?.(job);
   if (job.stages?.preview?.status === 'complete' && job.started !== shownQcPreview) {
     shownQcPreview = job.started;
-    loadSessions({refreshDetail:job.session_id === selectedSessionId}).catch(() => {});
+    loadSessions({afterChange:true, refreshDetail:job.session_id === selectedSessionId}).catch(() => {});
   }
   if (job.label === 'EXO 录像内参标定') window.renderExoStationJob?.(job);
   if (job.label === 'EXO 标定与对齐') window.renderExoJob?.(job);
@@ -2498,7 +2509,7 @@ function renderJob(job) {
    both, so the QC button is enough to get from 未QC to a playable, annotated session. */
 async function refreshAfterJob(job) {
   try {
-    await loadSessions({refreshDetail:job.session_id === selectedSessionId});
+    await loadSessions({afterChange:true, refreshDetail:job.session_id === selectedSessionId});
     if (['准备视触复核', '整理录制数据（QC）'].includes(job.label)) {
       window.refreshContactCalibration?.({completedSession:job.session_id});
       refreshIntakeStatus();
@@ -2815,18 +2826,53 @@ function renderMarkerRegistration(report) {
 }
 
 /* ---- sessions / review / export ---- */
-async function loadSessions({refreshDetail = false} = {}) {
-  const previous = selectedSessionId;
-  sessions = (await api('/api/sessions')).filter(session => session.status !== 'recording');
-  window.capturePathSettings?.setSessions(sessions.filter(session => !session.readonly));
-  if (requestedReviewSession) {
-    selectedSessionId = requestedReviewSession;
-    requestedReviewSession = null;
+let sessionDirectoryRequest = null;
+let sessionDirectoryLoaded = false;
+let sessionDirectoryChanged = false;
+
+function refreshSessionDirectory(afterChange) {
+  if (sessionDirectoryRequest) {
+    if (afterChange) sessionDirectoryChanged = true;
+    return sessionDirectoryRequest;
   }
-  if (!sessions.some(session => session.session_id === selectedSessionId)) selectedSessionId = '';
-  if (previous !== selectedSessionId) resetReview();
-  syncSessionPickers();
-  renderSessionTable();
+  const button = $('refreshSessions');
+  button.disabled = true;
+  button.textContent = '刷新中…';
+  $('sessionTable').setAttribute('aria-busy', 'true');
+  sessionDirectoryRequest = (async () => {
+    let rows;
+    do {
+      sessionDirectoryChanged = false;
+      rows = await api('/api/sessions');
+      // A save or completed job may have changed the directory during this read.
+    } while (sessionDirectoryChanged);
+    if (!Array.isArray(rows)) throw new Error('录制目录响应格式有误');
+    sessions = rows.filter(session => session.status !== 'recording');
+    const previous = selectedSessionId;
+    if (requestedReviewSession) {
+      selectedSessionId = requestedReviewSession;
+      requestedReviewSession = null;
+    }
+    if (!sessions.some(session => session.session_id === selectedSessionId)) selectedSessionId = '';
+    if (previous !== selectedSessionId) resetReview();
+    sessionDirectoryLoaded = true;
+    renderSessionTable();
+    syncSessionPickers();
+    window.capturePathSettings?.setSessions(sessions.filter(session => !session.readonly));
+  })().catch(error => {
+    $('sessionCount').textContent = sessionDirectoryLoaded ? sessions.length + ' 条 · 刷新失败' : '加载失败';
+    throw error;
+  }).finally(() => {
+    sessionDirectoryRequest = null;
+    button.disabled = false;
+    button.textContent = '刷新';
+    $('sessionTable').setAttribute('aria-busy', 'false');
+  });
+  return sessionDirectoryRequest;
+}
+
+async function loadSessions({refreshDetail = false, afterChange = false} = {}) {
+  await refreshSessionDirectory(afterChange);
   if (!$('quality').hidden && (refreshDetail || qualitySessionId !== selectedSessionId))
     await loadQualityDetail(selectedSessionId);
   if ($('review').classList.contains('active') &&
@@ -2858,12 +2904,49 @@ function syncSessionPickers() {
   }
   $('useSessionFrame').disabled = !$('markerCalibrationSession').value;
   if (calibration.value !== previousCalibration) updateIntakeProceed();
-  window.refreshContactCalibration?.();
   window.refreshExoReadiness?.();
 }
-function renderSessionTable() {
+const directoryExportIds = new Set();
+let directoryExportBusy = false;
+function updateDirectoryExportButton() {
+  const button = $('exportSelectedRecordings');
+  button.disabled = directoryExportBusy || !directoryExportIds.size;
+  button.textContent = directoryExportBusy ? '正在导出…' :
+    '导出所选录制 ZIP' + (directoryExportIds.size ? '（' + directoryExportIds.size + '）' : '');
+}
+$('exportSelectedRecordings').addEventListener('click', async () => {
+  if (directoryExportBusy || !directoryExportIds.size) return;
+  const chosen = sessions.filter(row => !row.readonly && directoryExportIds.has(row.session_id));
+  directoryExportBusy = true;
+  renderSessionTable();
+  const receipts = $('directoryExportReceipts');
+  receipts.replaceChildren();
+  try {
+    for (const [index, row] of chosen.entries()) {
+      const line = document.createElement('p');
+      const label = row.name || row.session_id;
+      line.textContent = '正在导出 ' + (index + 1) + '/' + chosen.length + ' · ' + label;
+      receipts.append(line);
+      try {
+        const result = await api('/api/export?' + new URLSearchParams({id:row.session_id}));
+        line.textContent = label + ' · ' + result.export_path + ' · ' + fmtBytes(result.bytes);
+        directoryExportIds.delete(row.session_id);
+      } catch (error) {
+        line.textContent = label + ' · 导出失败 · ' + error.message;
+      }
+    }
+  } finally {
+    directoryExportBusy = false;
+    renderSessionTable();
+  }
+});
 
+function renderSessionTable() {
+  if (!sessionDirectoryLoaded) return;
   $('sessionCount').textContent = sessions.length + ' 条';
+  const exportable = new Set(sessions.filter(row => !row.readonly).map(row => row.session_id));
+  for (const id of directoryExportIds) if (!exportable.has(id)) directoryExportIds.delete(id);
+  updateDirectoryExportButton();
   const root = $('sessionTable');
   const focused = root.contains(document.activeElement)
     ? {id:document.activeElement.dataset.sessionId, view:document.activeElement.dataset.view}
@@ -2916,6 +2999,21 @@ function renderSessionTable() {
       qr.textContent = qrSummary(session.qr_alignment) || '二维码待扫描';
       details.append(qr);
     }
+    if (!session.readonly) {
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.disabled = directoryExportBusy;
+      box.checked = directoryExportIds.has(session.session_id);
+      box.setAttribute('aria-label', '选择导出 · ' + (session.name || session.session_id));
+      box.addEventListener('change', () => {
+        if (box.checked) directoryExportIds.add(session.session_id);
+        else directoryExportIds.delete(session.session_id);
+        updateDirectoryExportButton();
+      });
+      label.append(box, '选择导出');
+      actions.prepend(label);
+    }
     row.append(details, actions);
     return row;
   });
@@ -2944,11 +3042,20 @@ function resetReview() {
   reviewQuality = null;
   reviewActiveRanges = [];
   reviewOperatorMarks = [];
+  reviewSegments = [];
+  supersededReviewRanges = [];
+  resetReviewTimeline();
   reviewHasAutomatic = false;
   selectedReviewRange = null;
   reviewFirst = 0;
   reviewLast = -1;
   reviewTouchCurves = [];
+  reviewTouchSuggestions = [];
+  reviewTouchBands = [];
+  currentTouchBand = null;
+  reviewJoinTarget = null;
+  $('reviewSuggestionProgress').hidden = true;
+  $('reviewOpenJoined').hidden = true;
   reviewEventView?.clear();
   resetManualEvents();
   $('reviewAnnotations').open = false;
@@ -2957,10 +3064,8 @@ function resetReview() {
   $('reviewManualEvents').open = false;
   $('reviewGloveDetails').open = false;
   $('reviewToolExtras').open = false;
-  $('reviewPublish').open = false;
   $('loaderResult').textContent = '';
   $('loaderResult').classList.remove('show');
-  clearReviewDraft();
   renderReviewExo([]);
   stopReviewPlayback();
   showReviewFrame(-1);
@@ -2999,16 +3104,12 @@ async function refreshIntakeStatus() {
   const record = sessions.find(session => session.session_id === id);
   materials.hidden = !record;
   $('intakeEmpty').hidden = Boolean(record);
-  // Every closed recording can be reviewed: recordings without task-boundary calibration use 事后校准.
-  $('calibContact').hidden = !record;
   if ((materials.dataset.sessionId || '') !== id) {
     materials.dataset.sessionId = id;
     $('exoDiagnostics').open = false;
-    $('contactResultDetails').open = false;
-    document.querySelector('input[name="contactPart"][value="before"]').checked = true;
-    $('intakeSummary').textContent = id ? '正在读取复核状态…' : '';
+    $('intakeLegacyContact').hidden = true;
+    $('intakeSummary').textContent = id ? '正在读取录制设置…' : '';
   }
-  if (record) window.refreshContactCalibration?.();
   if (intakeStatus?.session_id !== id) {
     intakeStatus = null;
     proceed.disabled = true;
@@ -3021,11 +3122,10 @@ async function refreshIntakeStatus() {
     const result = await api('/api/intake?' + new URLSearchParams({id}));
     if (request !== intakeGeneration || id !== selectedSessionId) return;
     intakeStatus = result;
-    const labels = {pair_confirmed:'已确认', skipped:'已跳过', visual_confirmed:'待确认触觉'};
-    $('intakeSummary').textContent = result.contact
-      ? ['任务前 ' + (labels[result.checks.before] || '待复核'),
-         '任务后 ' + (labels[result.checks.after] || '待复核')].join(' · ')
-      : '';
+    $('intakeLegacyContact').hidden = !result.needs_review;
+    $('intakeSummary').textContent = result.timing_profile_error ? '对时档案读取失败'
+      : result.timing_profile_version != null ? '已绑定对时档案 V' + result.timing_profile_version
+      : '未绑定对时档案';
     const evidence = result.exo_results.map(row => [row.role.toUpperCase(), [
       row.clock_mode === 'offset_only' ? '仅估计时差' : null,
       Number.isFinite(row.residual_ms) ? '对时残差 ' + row.residual_ms.toFixed(1) + ' ms' : '已对时',
@@ -3038,6 +3138,7 @@ async function refreshIntakeStatus() {
     updateIntakeProceed();
   } catch (error) {
     if (request !== intakeGeneration) return;
+    $('intakeLegacyContact').hidden = true;
     $('intakeSummary').textContent = error.message;
     $('qcJobMessage').textContent = error.message;
     proceed.disabled = true;
@@ -3135,7 +3236,7 @@ $('recordingDeleteForm').addEventListener('submit', async event => {
   notifyEgoCaptureUpdated();
   toast('录制已移至回收目录');
   try {
-    await loadSessions();
+    await loadSessions({afterChange:true});
   } catch (error) {
     toast('已移除录制，刷新目录失败。' + error.message);
   }
@@ -3143,6 +3244,9 @@ $('recordingDeleteForm').addEventListener('submit', async event => {
 
 let reviewLoadGeneration = 0, reviewEventView = null, reviewTouchCurves = [], visibleReviewTouchCurves = [];
 let reviewTouchEvents = {events:[], intervals:[]};
+let reviewTouchSuggestions = [], reviewTouchBands = [], currentTouchBand = null;
+let reviewJoinTarget = null, supersededReviewRanges = [];
+let changingReviewSegment = false;
 let reviewSuggestionEvidence = null, registeringSuggestion = false, reviewSuggestionSettings = null;
 async function loadSessionDetail(id) {
   const generation = ++reviewLoadGeneration;
@@ -3173,6 +3277,7 @@ async function loadSessionDetail(id) {
     if (generation !== reviewLoadGeneration || id !== selectedSessionId) return;
     if (reviewSessionId !== id) {
       reviewSuggestionEvidence = null;
+      reviewPublications = new Map();
       $('reviewSuggestionStatus').textContent = '';
     }
     reviewSessionId = id;
@@ -3182,13 +3287,18 @@ async function loadSessionDetail(id) {
     reviewTaskRange = detail.task_range || null;
     reviewActiveRanges = detail.active_ranges ?? [reviewTaskRange || [0, reviewDuration]];
     reviewOperatorMarks = detail.operator_marks || [];
+    supersededReviewRanges = detail.superseded_segment_ranges || [];
     $('reviewContactCalibration').hidden = !detail.metadata?.contact_calibration;
     const hands = detail.metadata?.glove_sides || ['left'];
     const handPicker = $('recordedPressureHand');
     for (const option of handPicker.options) option.disabled = !hands.includes(option.value);
     if (!hands.includes(handPicker.value) || position === null) handPicker.value = hands[0];
     $('recordedPressureHandField').hidden = !hands.includes('right');
-    reviewHasAutomatic = hands.includes('left');
+    const suggestionPicker = $('reviewSuggestionHand');
+    for (const option of suggestionPicker.options) option.disabled = !hands.includes(option.value);
+    if (!hands.includes(suggestionPicker.value) || position === null) suggestionPicker.value = hands[0];
+    $('reviewSuggestionHandField').hidden = hands.length < 2;
+    reviewHasAutomatic = hands.some(hand => hand === 'left' || hand === 'right');
     $('reviewAutomaticEvents').hidden = !reviewHasAutomatic;
     $('reviewTouchEventSide').hidden = hands.length < 2;
     reviewStereoCache = detail.stereo_cache?.frames.length ? detail.stereo_cache : null;
@@ -3200,9 +3310,9 @@ async function loadSessionDetail(id) {
     $('sessionSummary').textContent = [detail.metadata?.object_id, reviewScope].filter(Boolean).join(' · ');
     $('reviewContent').hidden = false;
     $('reviewOpenQuality').hidden = Boolean(detail.quality && reviewFrames.length);
-    $('workflowSegmentPublish').disabled = !detail.quality;
     renderReviewSegments(detail.segments || [], id, position);
     renderReviewSuggestions();
+    void refreshReviewPublications();
   } catch (error) {
     if (generation === reviewLoadGeneration && id === selectedSessionId) {
       $('sessionSummary').textContent = '录制读取失败 · ' + error.message;
@@ -3327,42 +3437,42 @@ function updateReviewActions() {
   const active = Boolean(reviewSessionId && reviewSessionId === selectedSessionId);
   const workflow = selectedReviewRange?.workflow;
   $('reviewOpenWorkflow').hidden = !active || !workflow || window.parent === window;
+  $('reviewSegment').disabled = changingReviewSegment;
   $('reviewOpenEvents').disabled = !active;
   renderManualActions();
-  $('reviewMarkStart').disabled = reviewTimeS === null;
-  $('reviewMarkEnd').disabled = reviewTimeS === null;
+  refreshTimelineActions();
 
 }
 function reviewSuggestionName(index, existing = new Set(reviewSegments.map(row => row.name)), prefix = null) {
-  prefix ??= 'auto-' + String(index + 1).padStart(2, '0');
+  prefix ??= ($('reviewSuggestionHand').value === 'right' ? 'right-auto-' : 'auto-') + String(index + 1).padStart(2, '0');
   let name = prefix, suffix = 2;
   while (existing.has(name)) name = prefix + '-' + suffix++;
   return name;
 }
 
 function previewReviewSuggestion(row, name) {
-  $('reviewPublish').open = true;
-  $('workflowSegmentName').value = name;
-  $('workflowSegmentStart').value = String(row.startS);
-  $('workflowSegmentEnd').value = String(row.endS);
-  $('workflowSegmentCategory').value = 'normal';
-  $('workflowSegmentLabel').value = row.label || '';
-  reviewDraftSource = row.source || 'auto';
-  $('reviewPreviewRange').click();
+  const existing = timelineRows().find(candidate => sameSuggestionInterval(row, candidate.startS, candidate.endS));
+  timelineSelect(existing || {...row, name, custom:true});
+  seekReviewTime(row.startS);
 }
 
 function activeReviewInterval(start, end) {
   return reviewActiveRanges.some(([lo, hi]) => lo <= start && end <= hi);
 }
 
+function reviewMarkWindows(mark) {
+  if (!Number.isFinite(mark.end_s))
+    return activeReviewInterval(mark.t_s, mark.t_s) ? [[mark.t_s, null]] : [];
+  return reviewActiveRanges.flatMap(([lo, hi]) => {
+    const start = Math.max(lo, mark.t_s), end = Math.min(hi, mark.end_s);
+    return end > start ? [[start, end]] : [];
+  });
+}
+
 function renderReviewMarks() {
   const rows = [];
   for (const [i, mark] of reviewOperatorMarks.entries()) {
-    const range = Number.isFinite(mark.end_s);
-    const windows = range ? reviewActiveRanges.flatMap(([lo, hi]) => {
-      const start = Math.max(lo, mark.t_s), end = Math.min(hi, mark.end_s);
-      return end > start ? [[start, end]] : [];
-    }) : activeReviewInterval(mark.t_s, mark.t_s) ? [[mark.t_s, null]] : [];
+    const windows = reviewMarkWindows(mark);
     for (const [part, [startS, endS]] of windows.entries()) {
       const prefix = 'mark-' + (i + 1) + (windows.length > 1 ? '-' + (part + 1) : '');
       const proposal = {startS, endS, label:mark.label, source:'manual_mark', prefix};
@@ -3383,22 +3493,13 @@ function renderReviewMarks() {
       const preview = document.createElement('button');
       preview.type = 'button';
       preview.className = 'small';
-      preview.textContent = endS === null ? '用作起点' : '预览';
+      preview.textContent = endS === null ? '定位' : '预览';
       preview.onclick = () => {
         const name = registered?.name || reviewSuggestionName(i, undefined, prefix);
         if (endS !== null) {
           previewReviewSuggestion(proposal, name);
         } else {
-          selectReviewRange(null, startS);
           seekReviewTime(startS);
-          $('reviewPublish').open = true;
-          $('workflowSegmentName').value = name;
-          $('workflowSegmentStart').value = String(startS);
-          $('workflowSegmentEnd').value = '';
-          $('workflowSegmentCategory').value = 'normal';
-          $('workflowSegmentLabel').value = mark.label || '';
-          $('workflowSegmentStatus').textContent = '请选择这一段的终点。';
-          reviewDraftSource = 'manual_mark';
         }
       };
       actions.append(preview);
@@ -3407,7 +3508,7 @@ function renderReviewMarks() {
         publish.type = 'button';
         publish.className = registered ? 'small' : 'small review-suggestion-add';
         publish.textContent = registered ? '在工作流查看' : '加入工作流';
-        publish.disabled = registeringSuggestion || !reviewQuality;
+        publish.disabled = registeringSuggestion || changingReviewSegment || !reviewQuality || timelineBaseHidden(proposal);
         publish.onclick = () => {
           if (registered) openSuggestedWorkflow(registered.workflow).catch(error => toast(error.message));
           else addReviewSuggestions([{proposal, index:i}]);
@@ -3427,15 +3528,95 @@ function renderReviewMarks() {
   $('reviewRecordedMarks').replaceChildren(...rows);
 }
 
-function suggestionReady(row) {
-  return row && row.aligned !== false && ['complete','observations_ready'].includes(row.deliveryStatus);
+let reviewPublications = new Map(), reviewPublicationTimer = null, reviewPublicationQuery = 0;
+
+function selectRegisteredReviewSegment(row) {
+  const index = reviewSegments.indexOf(row);
+  if (index < 0) return;
+  $('reviewSegment').value = String(index);
+  chooseReviewSegment(row.startS);
 }
+
+function renderRegisteredReviewSegments() {
+  const registered = reviewSegments.filter(row => row.workflow?.clip?.startsWith('seg-'));
+  const rows = $('reviewRegisteredRows');
+  if (!registered.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = '尚未加入片段。';
+    rows.replaceChildren(empty);
+    return;
+  }
+  rows.replaceChildren(...registered.map(row => {
+    const state = reviewPublications.get(row.workflow.clip);
+    const job = state?.publication;
+    const item = document.createElement('div');
+    item.className = 'review-suggestion';
+    const copy = document.createElement('div');
+    copy.className = 'review-suggestion-copy';
+    const label = document.createElement('strong');
+    label.textContent = row.label || row.name;
+    const detail = document.createElement('span');
+    detail.className = 'muted';
+    const range = row.startS.toFixed(2) + '–' + row.endS.toFixed(2) + ' s';
+    const status = job?.phase || '';
+    detail.textContent = [range, status].filter(Boolean).join(' · ');
+    if (job?.reason) detail.title = job.reason;
+    copy.append(label, detail);
+
+    const buttons = document.createElement('div');
+    buttons.className = 'toolbar';
+    const button = (name, style, action) => {
+      const control = document.createElement('button');
+      control.type = 'button';
+      control.className = 'small ' + style;
+      control.textContent = name;
+      control.onclick = action;
+      return control;
+    };
+    buttons.append(button('预览', 'quiet', () => selectRegisteredReviewSegment(row)));
+    if (job && ['failed', 'needs_input'].includes(job.state)) {
+      buttons.append(button('重试交付', 'quiet', async () => {
+        const id = reviewSessionId;
+        try {
+          await post('/api/workflow-segments/retry', {session_id:id, identity:row.workflow});
+          notifyEgoCaptureUpdated();
+          if (id === reviewSessionId) refreshReviewPublications();
+        } catch (error) { if (id === reviewSessionId) toast(error.message); }
+      }));
+    }
+    const remove = button('删除片段', 'danger', () => changeRegisteredReviewSegment(row, 'delete'));
+    remove.setAttribute('aria-label', '删除片段 ' + (row.label || row.name));
+    buttons.append(remove);
+    item.append(copy, buttons);
+    return item;
+  }));
+}
+
+async function refreshReviewPublications() {
+  const session = reviewSessionId;
+  const query = ++reviewPublicationQuery;
+  clearTimeout(reviewPublicationTimer);
+  if (!session || session !== selectedSessionId) return;
+  try {
+    const {segments} = await registeredReviewSegments(session);
+    if (query !== reviewPublicationQuery || session !== reviewSessionId || session !== selectedSessionId) return;
+    reviewPublications = new Map(segments.map(row => [row.key, row]));
+    renderRegisteredReviewSegments();
+    if (segments.some(row => ['queued', 'running'].includes(row.publication?.state)))
+      reviewPublicationTimer = setTimeout(refreshReviewPublications, 1400);
+  } catch {
+    if (query === reviewPublicationQuery && session === reviewSessionId && session === selectedSessionId &&
+        [...reviewPublications.values()].some(row => ['queued', 'running'].includes(row.publication?.state)))
+      reviewPublicationTimer = setTimeout(refreshReviewPublications, 2200);
+  }
+}
+
 
 async function openSuggestedWorkflow(identity) {
   const result = await registeredReviewSegments(identity.recordingId);
   const row = result.segments.find(item => item.key === identity.clip);
-  if (!suggestionReady(row))
-    throw Error(row?.reason || '片段已登记，等待 01 输入准备完成。');
+  if (!row) throw Error('工作流 01 中找不到这段录制。');
   navigateToSuggestedWorkflow(identity);
 }
 
@@ -3459,17 +3640,39 @@ function registeredReviewSegments(session) {
 
 async function addReviewSuggestions(entries, {openWorkflow=false} = {}) {
   const session = reviewSessionId;
-  if (!entries.length || registeringSuggestion || !reviewQuality || session !== selectedSessionId ||
-      $('workflowSegmentPublish').disabled) return;
+  if (!entries.length || registeringSuggestion || changingReviewSegment || !reviewQuality || session !== selectedSessionId) return;
   const active = () => reviewSessionId === session && session === selectedSessionId;
   const showStatus = text => { if (active()) $('reviewSuggestionStatus').textContent = text; };
+  const progress = $('reviewSuggestionProgress'), meter = $('reviewSuggestionMeter');
+  const open = $('reviewOpenJoined');
+  const started = performance.now();
+  const showElapsed = () => {
+    if (active()) $('reviewSuggestionElapsed').textContent = Math.floor((performance.now() - started) / 1000) + ' s';
+  };
+  const showProgress = (message, done, total) => {
+    if (!active()) return;
+    progress.hidden = false;
+    $('reviewSuggestionStep').textContent = message;
+    if (total) {
+      meter.max = total;
+      meter.value = done;
+    } else {
+      meter.removeAttribute('value');
+    }
+    showElapsed();
+  };
   const names = new Set(reviewSegments.map(row => row.name));
   const problems = [];
   const saved = [];
+  let attempted = false, opening = false;
   registeringSuggestion = true;
-  showStatus('正在核对已登记片段…');
-  renderReviewSuggestions();
+  open.hidden = true;
+  reviewJoinTarget = null;
+  showStatus('');
+  showProgress('正在核对已登记片段');
+  const elapsed = setInterval(showElapsed, 1000);
   try {
+    renderReviewSuggestions();
     const {segments:before} = await registeredReviewSegments(session);
     for (const row of before) names.add(row.name);
     const pending = entries.filter(({proposal}) =>
@@ -3477,7 +3680,8 @@ async function addReviewSuggestions(entries, {openWorkflow=false} = {}) {
     for (const [i, {proposal, index}] of pending.entries()) {
       const name = reviewSuggestionName(index, names, proposal.prefix);
       names.add(name);
-      showStatus('正在加入 ' + (i + 1) + ' / ' + pending.length + ' 段…');
+      attempted = true;
+      showProgress('正在加入第 ' + (i + 1) + ' / ' + pending.length + ' 段 · ' + name, i, pending.length);
       try {
         const identity = await postReviewSegment(session, name, proposal.startS, proposal.endS, 'normal',
           {label:proposal.label, source:proposal.source || 'auto'});
@@ -3487,132 +3691,213 @@ async function addReviewSuggestions(entries, {openWorkflow=false} = {}) {
         problems.push(name + '：' + error.message);
       }
     }
-    if (pending.length) notifyEgoCaptureUpdated();
-    if (active()) {
-      if (entries.length === 1 && saved.length) {
-        pendingReviewSegment = {session, name:saved[0].segmentId};
-      }
-      await loadSessionDetail(session);
-    }
-    const {segments:after} = pending.length ? await registeredReviewSegments(session) : {segments:before};
-    const registered = entries.map(({proposal}) =>
-      after.find(row => sameSuggestionInterval(proposal, row.start_s, row.end_s))).filter(Boolean);
-    const ready = registered.filter(suggestionReady).length;
-    const waiting = registered.length - ready;
-    const missing = entries.length - registered.length;
-    const parts = [ready ? ready + ' 段可在工作流查看' : '',
-      waiting ? waiting + ' 段已登记，等待 01 输入' : '',
+    const count = entries.length - pending.length + saved.length;
+    const missing = entries.length - count;
+    const parts = [count ? count + ' 段已登记，可打开 01 查看进度' : '',
       missing ? missing + ' 段未加入，可重试' : ''].filter(Boolean);
-    showStatus(parts.join(' · ') + (problems.length ? '。' + problems[0] : ''));
-    if (openWorkflow && active() && !$('review').hidden && !waiting && !missing && !problems.length && ready) {
-      const completed = saved.find(item => registered.some(row => row.key === item.clip));
-      navigateToSuggestedWorkflow(completed || {recordingId:session, clip:registered[0].key});
+    showStatus(parts.join(' · ') + (problems[0] ? '。' + problems[0] : ''));
+    if (active() && count) {
+      const first = before.find(row => entries.some(({proposal}) =>
+        sameSuggestionInterval(proposal, row.start_s, row.end_s)));
+      reviewJoinTarget = saved[0] || {recordingId:session, clip:first.key};
+      open.hidden = false;
+      if (openWorkflow && !$('review').hidden && !missing) {
+        opening = true;
+        navigateToSuggestedWorkflow(reviewJoinTarget);
+      }
     }
   } catch (error) {
-    showStatus(error.message);
+    showStatus((saved.length ? '已提交 ' + saved.length + ' 段，' : '') + '工作流核对失败。' + error.message);
   } finally {
+    clearInterval(elapsed);
     registeringSuggestion = false;
+    if (active()) progress.hidden = true;
     renderReviewSuggestions();
+    if (attempted) {
+      if (!opening) notifyEgoCaptureUpdated();
+      if (active()) {
+        if (entries.length === 1 && saved.length && !openWorkflow)
+          pendingReviewSegment = {session, name:saved[0].segmentId};
+        loadSessionDetail(session);
+      }
+    }
   }
 }
 
 function suggestionSettings(session, revision) {
-  const key = 'ego-capture-review-merges-v1:' + session;
+  const key = 'ego-capture-review-merges-v1:' + session + ($('reviewSuggestionHand').value === 'right' ? ':right' : '');
   if (reviewSuggestionSettings?.key === key && reviewSuggestionSettings.revision === revision)
     return reviewSuggestionSettings;
   const field = $('reviewSuggestionIdle');
-  const joins = new Set();
+  const joins = new Set(), bounds = new Map(), dismissed = new Set();
   let idleSeconds = Number(field.defaultValue);
   try {
     const saved = JSON.parse(localStorage.getItem(key));
     if (Number.isFinite(saved?.idleSeconds))
       idleSeconds = Math.max(0, Math.min(Number(field.max), saved.idleSeconds));
-    if (saved?.revision === revision && Array.isArray(saved.joins)) {
-      for (const boundary of saved.joins) if (typeof boundary === 'string') joins.add(boundary);
+    if (saved?.revision === revision) {
+      if (Array.isArray(saved.joins))
+        for (const boundary of saved.joins) if (typeof boundary === 'string') joins.add(boundary);
+      if (Array.isArray(saved.bounds))
+        for (const entry of saved.bounds) {
+          const [id, range] = Array.isArray(entry) ? entry : [];
+          if (typeof id === 'string' && Number.isFinite(range?.startS) && Number.isFinite(range?.endS))
+            bounds.set(id, range);
+        }
+      if (Array.isArray(saved.dismissed))
+        for (const id of saved.dismissed) if (typeof id === 'string') dismissed.add(id);
     }
   } catch {
     // Editing the active review works even if browser storage is unavailable.
   }
-  return reviewSuggestionSettings = {key,revision,joins,idleSeconds};
+  return reviewSuggestionSettings = {key,revision,joins,bounds,dismissed,idleSeconds};
 }
 
 function saveSuggestionSettings(settings, message) {
-  const {key,revision,joins,idleSeconds} = settings;
+  const {key,revision,joins,bounds,dismissed,idleSeconds} = settings;
   try {
-    localStorage.setItem(key, JSON.stringify({revision, joins:[...joins], idleSeconds}));
+    localStorage.setItem(key, JSON.stringify({revision, joins:[...joins], bounds:[...bounds],
+      dismissed:[...dismissed], idleSeconds}));
   } catch {
     message = [message, '这次调整保留在当前页面'].filter(Boolean).join('。');
   }
   $('reviewSuggestionStatus').textContent = message;
-  renderReviewSuggestions();
+  renderReviewSuggestions({suggestionsOnly:true});
 }
 
-function renderReviewSuggestions() {
-  renderReviewMarks();
+$('reviewOpenJoined').onclick = () => {
+  if (reviewJoinTarget?.recordingId === reviewSessionId) navigateToSuggestedWorkflow(reviewJoinTarget);
+};
+
+function setReviewTouchSuggestions(entries = []) {
+  const next = entries.map(({proposal, index}) => ({
+    ...proposal, hand:$('reviewSuggestionHand').value, name:reviewSuggestionName(index), suggested:true
+  }));
+  if (!next.length && !reviewTouchSuggestions.length) return;
+  reviewTouchSuggestions = next;
+  for (const [key, row] of timelineImportQueue) {
+    if ((row.hand || 'left') !== $('reviewSuggestionHand').value) continue;
+    const current = next.find(candidate => timelineKey(candidate) === key);
+    if (!current || current.startS !== row.startS || current.endS !== row.endS || timelineBaseHidden(current))
+      timelineImportQueue.delete(key);
+  }
+  const selectable = new Set(timelineAutomaticRows().map(timelineKey));
+  timelineAutoSelection = new Set([...timelineAutoSelection].filter(key => selectable.has(key)));
+  if (!selectable.has(timelineAutoAnchor)) timelineAutoAnchor = null;
+  renderTimelineImportQueue();
+  drawReviewTouchCurve();
+  updateReviewActions();
+}
+
+function renderReviewSuggestions({suggestionsOnly=false} = {}) {
+  if (!suggestionsOnly) {
+    renderRegisteredReviewSegments();
+    renderReviewMarks();
+  }
   const root = $('reviewSuggestionRows');
   const addAll = $('reviewAddAllSuggestions');
+  const idle = $('reviewSuggestionIdle');
+  const regenerate = $('reviewRegenerateSuggestions');
   const status = $('reviewSuggestionStatus');
+  const report = reviewSuggestionEvidence?.id === reviewSessionId ? reviewSuggestionEvidence.report : null;
   addAll.hidden = true;
+  idle.disabled = regenerate.disabled = !reviewHasAutomatic || !reviewQuality || !window.TactileEventReview ||
+    !reviewFrames.length || !report || registeringSuggestion || changingReviewSegment;
   if (!reviewHasAutomatic) {
+    setReviewTouchSuggestions();
     root.textContent = '暂无自动建议。';
     return;
   }
   if (!reviewQuality || !window.TactileEventReview || !reviewFrames.length) {
+    setReviewTouchSuggestions();
     root.replaceChildren();
     status.textContent = !reviewQuality ? '完成 03 整理后可生成建议。'
       : !reviewFrames.length ? '没有可回放的双目帧。' : '事件组件未加载。';
     return;
   }
-  const report = reviewSuggestionEvidence?.id === reviewSessionId ? reviewSuggestionEvidence.report : null;
   if (!report) {
+    setReviewTouchSuggestions();
     root.replaceChildren();
     status.textContent = '等待触觉事件';
     return;
   }
   const review = window.TactileEventReview;
   const settings = suggestionSettings(reviewSessionId, report.source_revision);
-  const idle = $('reviewSuggestionIdle');
   if (document.activeElement !== idle) idle.value = settings.idleSeconds;
-  idle.disabled = registeringSuggestion;
-  idle.onchange = () => {
-    const value = idle.valueAsNumber;
-    if (!Number.isFinite(value)) {
-      idle.value = settings.idleSeconds;
-      return;
-    }
-    settings.idleSeconds = Math.max(0, Math.min(Number(idle.max), value));
-    idle.value = settings.idleSeconds;
+  const readPadding = () => Number.isFinite(idle.valueAsNumber)
+    ? Math.max(0, Math.min(Number(idle.max), idle.valueAsNumber)) : settings.idleSeconds;
+  const updatePadding = () => {
+    if (idle.disabled || settings.idleSeconds === readPadding()) return;
+    settings.idleSeconds = readPadding();
     saveSuggestionSettings(settings, '');
   };
-  const registeredInterval = proposal => reviewSegments.find(row =>
-    row.workflow && sameSuggestionInterval(proposal, row.startS, row.endS));
+  idle.oninput = () => { if (idle.validity.valid) updatePadding(); };
+  idle.onchange = () => {
+    updatePadding();
+    idle.value = settings.idleSeconds;
+  };
+  regenerate.onclick = () => {
+    if (regenerate.disabled) return;
+    settings.idleSeconds = readPadding();
+    settings.bounds.clear();
+    saveSuggestionSettings(settings, '已重新生成建议。');
+  };
   let offset = 0;
   const entries = reviewActiveRanges.flatMap(([lo, hi], block) => {
     const proposals = review.segmentSuggestions(
       report, reviewSuggestionEvidence.decisions, [lo, hi], settings.idleSeconds)
       .map(row => ({...row, startS:Math.max(lo, row.startS), endS:Math.min(hi, row.endS)}))
       .filter(row => row.endS > row.startS);
-    const groups = review.groupSegmentSuggestions(proposals, settings.joins).map(entry => ({
-      ...entry, block, index:entry.index + offset, registered:registeredInterval(entry.proposal)
-    }));
+    const groups = review.groupSegmentSuggestions(proposals, settings.joins).map(entry => {
+      const editKey = ($('reviewSuggestionHand').value === 'right' ? 'right:' : '') + entry.members.map(member => member.mergeAnchor).join('|');
+      const bounds = settings.bounds.get(editKey);
+      const proposal = {...entry.proposal, editKey};
+      if (bounds && lo <= bounds.startS && bounds.startS < bounds.endS && bounds.endS <= hi)
+        Object.assign(proposal, bounds);
+      return {...entry, proposal, block, index:entry.index + offset};
+    }).filter(({proposal}) => !timelineOverlapsImported(proposal) && !settings.dismissed.has(proposal.editKey) &&
+      !supersededReviewRanges.some(row => sameSuggestionInterval(proposal, row.startS, row.endS)));
     offset += proposals.length;
     return groups;
   });
-  if (!entries.length) {
-    root.replaceChildren();
-    status.textContent = '没有检测到可建议的完整动作区间。';
-    return;
-  }
   if (['等待触觉事件', '完成 03 整理后可生成建议。', '没有可回放的双目帧。',
        '事件组件未加载。', '没有检测到可建议的完整动作区间。'].includes(status.textContent)) status.textContent = '';
-  const queued = entries.filter(entry => !entry.registered);
-  addAll.hidden = false;
-  addAll.disabled = registeringSuggestion || queued.length === 0;
-  addAll.textContent = queued.length ? '一键加入全部建议（' + queued.length + '）' : '全部已加入';
-  addAll.onclick = () => addReviewSuggestions(queued, {openWorkflow:true});
-  root.replaceChildren(...entries.map(({proposal,index,members,registered,block}, position) => {
+  if (!entries.length) {
+    setReviewTouchSuggestions();
+    root.textContent = '暂无待审核建议。';
+    return;
+  }
+  setReviewTouchSuggestions(entries);
+  const queued = timelineAutomaticRows();
+  const available = new Set(queued.map(timelineKey));
+  const visible = entries.filter(entry => available.has(timelineKey(entry.proposal)));
+  addAll.hidden = !queued.length;
+  addAll.disabled = registeringSuggestion || changingReviewSegment;
+  addAll.textContent = '全部移到待添加（' + queued.length + '）';
+  addAll.onclick = () => stageTimelineSuggestions(queued);
+  root.replaceChildren(...visible.map(({proposal,index,members,block}, position) => {
     const row = document.createElement('div');
     row.className = 'review-suggestion';
+    row.dataset.autoKey = timelineKey(proposal);
+    row.tabIndex = 0;
+    row.draggable = true;
+    row.title = 'Shift 多选 · 拖到已导入列';
+    const auto = queued.find(candidate => timelineKey(candidate) === row.dataset.autoKey);
+    row.onclick = event => { if (!event.target.closest('button')) selectTimelineSuggestion(auto, event.shiftKey); };
+    row.onkeydown = event => {
+      if (event.target !== row || !['Enter', ' '].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selectTimelineSuggestion(auto, event.shiftKey);
+    };
+    row.ondragstart = event => {
+      if (registeringSuggestion || changingReviewSegment) return event.preventDefault();
+      timelineListDrag = auto;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', row.dataset.autoKey);
+    };
+    row.ondragend = clearTimelineImportDrag;
+    row.classList.toggle('multi-selected', timelineAutoSelection.has(row.dataset.autoKey));
     row.classList.toggle('review-suggestion-previewed', Boolean(selectedReviewRange &&
       sameSuggestionInterval(proposal, selectedReviewRange.startS, selectedReviewRange.endS)));
     const text = document.createElement('div');
@@ -3620,13 +3905,19 @@ function renderReviewSuggestions() {
     const time = document.createElement('strong');
     time.className = 'review-suggestion-time';
     time.textContent = proposal.startS.toFixed(2) + '–' + proposal.endS.toFixed(2) + ' s';
+    const before = Math.max(0, proposal.actionStart - proposal.startS).toFixed(2);
+    const after = Math.max(0, proposal.endS - proposal.actionEnd).toFixed(2);
+    const padding = document.createElement('span');
+    padding.className = 'muted review-suggestion-padding';
+    padding.textContent = '留白 ' + before + ' / ' + after + ' s';
+    padding.title = '动作前／后的实际留白';
     const detail = document.createElement('span');
     detail.className = 'muted';
     detail.textContent = [members.length > 1 ? '合并 ' + members.length + ' 段' :
-      proposal.contactOnly ? '持续接触' : '夹持 → 释放',
-      proposal.uncertainStart || proposal.uncertainEnd ? '边界待核对' : '',
+      proposal.contactOnly ? '持续接触' : proposal.uncertainEnd ? '持续夹持' : '夹持 → 释放',
+      proposal.uncertainStart || proposal.uncertainEnd || proposal.inferredBoundary ? '边界待核对' : '',
       proposal.gap ? '中途触觉短缺' : ''].filter(Boolean).join(' · ');
-    text.append(time,detail);
+    text.append(time,padding,detail);
     const buttons = document.createElement('div');
     buttons.className = 'toolbar';
     const preview = document.createElement('button');
@@ -3635,9 +3926,10 @@ function renderReviewSuggestions() {
     preview.textContent = '预览';
     preview.dataset.suggestionStart = proposal.startS;
     preview.dataset.suggestionEnd = proposal.endS;
-    preview.onclick = () => previewReviewSuggestion(proposal, registered?.name || reviewSuggestionName(index));
+    preview.onclick = event => event.shiftKey ? selectTimelineSuggestion(auto, true)
+      : previewReviewSuggestion(proposal, reviewSuggestionName(index));
     buttons.append(preview);
-    const next = entries[position + 1];
+    const next = visible[position + 1];
     if (next?.block === block) {
       const merge = document.createElement('button');
       merge.type = 'button';
@@ -3646,10 +3938,7 @@ function renderReviewSuggestions() {
       merge.disabled = registeringSuggestion;
       merge.onclick = () => {
         settings.joins.add(review.suggestionBoundary(members.at(-1), next.members[0]));
-        const published = registered || next.registered ||
-          [...members, ...next.members].some(registeredInterval);
-        saveSuggestionSettings(settings, published ?
-          '已合并为一个新建议。已登记片段仍可在「录制分段」查看' : '已合并，可预览整个区间');
+        saveSuggestionSettings(settings, '已合并，可预览整个区间');
       };
       buttons.append(merge);
     }
@@ -3663,25 +3952,16 @@ function renderReviewSuggestions() {
         for (let i = 1; i < members.length; i++) {
           settings.joins.delete(review.suggestionBoundary(members[i-1], members[i]));
         }
-        saveSuggestionSettings(settings, registered ?
-          '已拆回原建议。已登记的合并片段仍可在「录制分段」查看' : '已拆回原建议');
+        saveSuggestionSettings(settings, '已拆回原建议');
       };
       buttons.append(split);
     }
     const confirm = document.createElement('button');
     confirm.type = 'button';
-    confirm.className = registered ? 'small' : 'small review-suggestion-add';
-    confirm.textContent = registered ? '在工作流查看' : '确认加入工作流';
-    confirm.disabled = registeringSuggestion;
-    confirm.onclick = async () => {
-      const session = reviewSessionId;
-      if (!registered) {
-        await addReviewSuggestions([{proposal,index}]);
-        return;
-      }
-      try { await openSuggestedWorkflow(registered.workflow); }
-      catch (error) { if (reviewSessionId === session) status.textContent = error.message; }
-    };
+    confirm.className = 'small review-suggestion-add';
+    confirm.textContent = '移到待添加';
+    confirm.disabled = registeringSuggestion || changingReviewSegment;
+    confirm.onclick = () => stageTimelineSuggestions(timelineSelectionForImport(auto));
     buttons.append(confirm);
     row.append(text,buttons);
     return row;
@@ -3696,7 +3976,7 @@ function updateReviewAnnotations() {
   if ($('reviewManualEvents').open) loadManualEvents();
   if (reviewGloveOpen() && reviewTimeS !== null) queueRecordedPressure(reviewTimeS);
   if ($('reviewToolExtras').open && $('reviewPolicy').open) loadPolicyLabels();
-  if ((!opening && !$('reviewAutomaticEvents').open) || $('reviewAutomaticEvents').hidden) {
+  if ($('reviewAutomaticEvents').hidden) {
     if (reviewEventView?.sid && reviewEventView.sid !== reviewSessionId) reviewEventView.clear();
     return;
   }
@@ -3723,9 +4003,15 @@ function updateReviewAnnotations() {
       }
     });
   }
-  if (reviewEventView.sid !== reviewSessionId) reviewEventView.select(reviewSessionId);
+  const hand = $('reviewSuggestionHand').value || 'left';
+  if (reviewEventView.sid !== reviewSessionId || reviewEventView.hand !== hand) reviewEventView.select(reviewSessionId, {hand});
   reviewEventView.setRange(selectedReviewRange ? [selectedReviewRange.startS, selectedReviewRange.endS] : null);
 }
+$('reviewSuggestionHand').onchange = () => {
+  reviewSuggestionEvidence = null;
+  updateReviewAnnotations();
+};
+
 function lowerReviewFrame(time) {
   let lo=0, hi=reviewFrames.length;
   while(lo<hi){const mid=(lo+hi)>>>1;if(reviewFrames[mid].t_s<time)lo=mid+1;else hi=mid;}
@@ -3734,9 +4020,673 @@ function lowerReviewFrame(time) {
 function formatReviewTime(seconds) {
   return Number.isFinite(seconds) ? seconds.toFixed(3) + ' s' : '—';
 }
-function reviewTouchBounds() {
-  return [selectedReviewRange?.startS ?? 0, selectedReviewRange?.endS ?? reviewDuration];
+let timelineView = null, timelineTool = 'select', timelineSelection = null;
+let timelineGroups = [], timelineUndo = [], timelineSequence = 0, timelineDrag = null;
+let timelineDraw = 0;
+let timelineAutoSelection = new Set(), timelineAutoAnchor = null, timelineListDrag = null;
+const timelineImportQueue = new Map();
+
+function resetReviewTimeline() {
+  timelineView = null;
+  timelineGroups = [];
+  timelineUndo = [];
+  timelineSelection = timelineDrag = timelineAutoAnchor = null;
+  timelineAutoSelection.clear();
+  timelineImportQueue.clear();
+  $('reviewImportStatus').textContent = '';
+  clearTimelineImportDrag();
+  renderTimelineImportQueue();
+  timelineSetTool('select');
+  $('reviewPlaySelected').checked = false;
 }
+
+function reviewTouchBounds() {
+  return timelineView || [0, reviewDuration];
+}
+
+function reviewPlaybackBounds() {
+  const range = $('reviewPlaySelected').checked && selectedReviewRange;
+  return range ? [range.startS, range.endS] : [0, reviewDuration];
+}
+
+function reviewTimelineActiveRanges() {
+  const [start, end] = reviewTaskRange || [0, reviewDuration];
+  return reviewActiveRanges.map(([lo, hi]) => [Math.max(start, lo), Math.min(end, hi)])
+    .filter(([lo, hi]) => lo < hi);
+}
+
+function timelineBoundsFor(row) {
+  return reviewTimelineActiveRanges().find(([lo, hi]) => lo <= row.startS && row.endS <= hi);
+}
+
+function timelineValid(row) {
+  return row.endS - row.startS > .001 && Boolean(timelineBoundsFor(row)) &&
+    (!reviewFrames.length || lowerReviewFrame(row.endS) > lowerReviewFrame(row.startS));
+}
+
+function timelineKey(row) {
+  return row.timelineId || row.workflow?.clip || (row.editKey ? 'auto:' + row.editKey :
+    row.name + ':' + row.startS + ':' + row.endS);
+}
+
+function timelineBaseHidden(row) {
+  const key = timelineKey(row);
+  return timelineGroups.some(group => group.bases.some(base => timelineKey(base) === key));
+}
+
+function timelineIsAutomatic(row) {
+  return Boolean(row?.suggested && !row.timelineId);
+}
+
+function timelineOverlap(a, b) {
+  return a.startS < b.endS && b.startS < a.endS;
+}
+
+function timelineOverlapsImported(row) {
+  return reviewSegments.some(saved => saved.workflow && timelineOverlap(row, saved));
+}
+
+function timelineAutomaticRows() {
+  return reviewTouchSuggestions.filter(row => !timelineBaseHidden(row) && !timelineOverlapsImported(row) &&
+    !timelineImportQueue.has(timelineKey(row))).sort((a,b) => a.startS - b.startS);
+}
+
+function selectTimelineSuggestion(row, extend = false) {
+  if (registeringSuggestion || changingReviewSegment) return;
+  const available = timelineAutomaticRows().map(timelineKey);
+  const key = timelineKey(row), from = available.indexOf(timelineAutoAnchor), to = available.indexOf(key);
+  if (to < 0) return;
+  if (!extend || from < 0) timelineAutoAnchor = key;
+  timelineAutoSelection = new Set(extend && from >= 0
+    ? available.slice(Math.min(from, to), Math.max(from, to) + 1) : [key]);
+  timelineSelect(row);
+  $('reviewSuggestionRows').querySelectorAll('[data-auto-key]').forEach(item =>
+    item.classList.toggle('multi-selected', timelineAutoSelection.has(item.dataset.autoKey)));
+}
+
+function timelineSelectionForImport(row) {
+  const key = timelineKey(row);
+  return timelineAutoSelection.has(key)
+    ? timelineAutomaticRows().filter(candidate => timelineAutoSelection.has(timelineKey(candidate))) : [row];
+}
+
+function stageTimelineSuggestions(rows) {
+  if (registeringSuggestion || changingReviewSegment) return;
+  let added = 0;
+  for (const row of rows) {
+    if (!timelineValid(row) || timelineOverlapsImported(row) ||
+        [...timelineImportQueue.values()].some(staged => timelineOverlap(row, staged))) continue;
+    timelineImportQueue.set(timelineKey(row), row);
+    timelineAutoSelection.delete(timelineKey(row));
+    added += 1;
+  }
+  if (added) {
+    $('reviewImportStatus').textContent = added < rows.length ? '重叠的建议已跳过。' : '';
+    renderReviewSuggestions({suggestionsOnly:true});
+  }
+}
+
+function renderTimelineImportQueue() {
+  const rows = [...timelineImportQueue.values()].sort((a,b) => a.startS - b.startS);
+  const root = $('reviewImportQueue');
+  root.hidden = !rows.length;
+  $('reviewImportAdd').textContent = '添加（' + rows.length + '）';
+  $('reviewTimelineImportAdd').textContent = $('reviewImportAdd').textContent;
+  $('reviewTimelineImportAdd').hidden = !rows.length;
+  $('reviewImportRows').replaceChildren(...rows.map(row => {
+    const item = document.createElement('div');
+    item.className = 'review-suggestion';
+    const label = document.createElement('span');
+    label.className = 'review-suggestion-time';
+    label.textContent = row.startS.toFixed(2) + '–' + row.endS.toFixed(2) + ' s';
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.className = 'small quiet';
+    undo.textContent = '撤回';
+    undo.onclick = () => {
+      if (changingReviewSegment || registeringSuggestion) return;
+      timelineImportQueue.delete(timelineKey(row));
+      $('reviewImportStatus').textContent = '';
+      renderReviewSuggestions({suggestionsOnly:true});
+    };
+    item.append(label,undo);
+    return item;
+  }));
+}
+
+function timelineRows() {
+  const marks = reviewOperatorMarks.flatMap((mark, i) => reviewMarkWindows(mark)
+    .filter(([, end]) => end !== null).map(([startS, endS], part) => ({
+      startS, endS, name:'mark-' + (i + 1) + '-' + (part + 1), label:mark.label, source:'manual_mark'
+    })));
+  const sourceRows = [...reviewSegments.filter(row => row.workflow?.clip?.startsWith('seg-')),
+    ...reviewTouchSuggestions.filter(row => !timelineOverlapsImported(row)), ...marks];
+  return [...sourceRows.filter((row, index) => !timelineBaseHidden(row) &&
+    sourceRows.findIndex(other => sameSuggestionInterval(other, row.startS, row.endS)) === index),
+    ...timelineGroups.flatMap(group => group.parts)];
+}
+
+function timelineGroup(row) {
+  return timelineGroups.find(group => group.parts.some(part => timelineKey(part) === timelineKey(row))) ||
+    {bases:[row], parts:[row]};
+}
+
+function timelinePart(row, startS, endS) {
+  const {workflow, editKey, timelineSource, ...part} = row;
+  return {...part, name:timelineSource ? 'clip' : part.name, startS, endS, custom:true,
+    timelineId:'draft-' + ++timelineSequence, session:reviewSessionId};
+}
+
+function timelineSelect(row) {
+  timelineSelection = row ? timelineKey(row) : null;
+  const index = row ? reviewSegments.findIndex(item => timelineKey(item) === timelineSelection) : -1;
+  $('reviewSegment').value = index < 0 ? '' : String(index);
+  selectReviewRange(row ? {...row, session:reviewSessionId} : null, reviewTimeS);
+}
+
+function timelineCommit(groups, replacing, parts, selection) {
+  timelineUndo.push({groups:timelineGroups, selected:timelineSelection});
+  if (timelineUndo.length > 60) timelineUndo.shift();
+  const bases = groups.flatMap(group => group.bases);
+  const remain = timelineGroups.filter(group => !groups.includes(group));
+  const siblings = groups.flatMap(group => group.parts).filter(part => !replacing.includes(timelineKey(part)));
+  timelineGroups = [...remain, {bases, parts:[...siblings, ...parts]}];
+  timelineSelect(selection || null);
+  if (reviewSuggestionEvidence) renderReviewSuggestions();
+}
+
+function timelineSnap(time, lo = 0, hi = reviewDuration) {
+  time = Math.min(hi, Math.max(lo, time));
+  if (time === lo || time === hi || !reviewFrames.length) return time;
+  const next = lowerReviewFrame(time);
+  const candidates = [reviewFrames[next - 1]?.t_s, reviewFrames[next]?.t_s]
+    .filter(t => Number.isFinite(t) && lo <= t && t <= hi);
+  return candidates.sort((a, b) => Math.abs(time - a) - Math.abs(time - b))[0] ?? time;
+}
+
+function timelineCut(row, time) {
+  if (changingReviewSegment || registeringSuggestion) return;
+  if (row.timelineSource) {
+    const group = timelineGroups.find(item => item.bases.some(base => base.timelineSource &&
+      timelineKey(base) === timelineKey(row)));
+    if (group) {
+      row = group.parts.find(part => part.startS < time && time < part.endS);
+      if (!row) return;
+    }
+  }
+  const at = timelineSnap(time, row.startS, row.endS);
+  if (at <= row.startS || at >= row.endS) return;
+  const left = timelinePart(row, row.startS, at), right = timelinePart(row, at, row.endS);
+  if (!timelineValid(left) || !timelineValid(right)) return;
+  timelineCommit([timelineGroup(row)], [timelineKey(row)], [left, right], right);
+  seekReviewTime(at);
+}
+
+function timelineSetTool(tool) {
+  timelineTool = tool;
+  $('reviewTouchSegments').dataset.tool = tool;
+  for (const [id, mode] of [['reviewTimelineSelect','select'],['reviewTimelineCut','cut']])
+    $(id).setAttribute('aria-pressed', String(mode === tool));
+}
+
+function timelineSelectedRow() {
+  return timelineRows().find(row => timelineKey(row) === timelineSelection);
+}
+
+function timelineNeighbor(row) {
+  return timelineRows().filter(other => other !== row && timelineKey(other) !== timelineKey(row) &&
+    other.startS >= row.endS - .001 && timelineGroup(other).bases.some(base => base.workflow) === timelineGroup(row).bases.some(base => base.workflow) &&
+    activeReviewInterval(row.startS, other.endS)).sort((a,b) => a.startS - b.startS)[0];
+}
+
+function timelineBatchCandidates() {
+  const registered = reviewSegments.filter(row => row.workflow);
+  const intersects = (a,b) => Math.min(a.endS,b.endS) - Math.max(a.startS,b.startS) > .001;
+  const candidates = timelineRows().filter(row => !row.workflow && timelineValid(row) &&
+    !timelineGroup(row).bases.some(base => base.workflow) && !registered.some(saved => intersects(row,saved)))
+    .sort((a,b) => Number(Boolean(a.suggested && !a.timelineId)) - Number(Boolean(b.suggested && !b.timelineId)) ||
+      a.startS - b.startS);
+  const ready = [];
+  for (const row of candidates) if (!ready.some(other => intersects(other,row))) ready.push(row);
+  return ready;
+}
+
+function refreshTimelineActions() {
+  const row = timelineSelectedRow();
+  const group = row ? timelineGroup(row) : null;
+  const removal = !row && timelinePendingRemoval();
+  const replace = (group || removal)?.bases.some(base => base.workflow);
+  const busy = changingReviewSegment || registeringSuggestion;
+  const automatic = reviewQuality ? timelineAutomaticRows() : [];
+  const selected = automatic.filter(candidate => timelineAutoSelection.has(timelineKey(candidate)));
+  const drafts = reviewQuality && !automatic.length ? timelineBatchCandidates().filter(candidate => !timelineIsAutomatic(candidate)) : [];
+  const batchCount = selected.length || automatic.length || drafts.length;
+  const batch = $('reviewTimelineBatch');
+  batch.disabled = busy || !batchCount;
+  batch.textContent = automatic.length ? '移到待添加（' + batchCount + '）'
+    : drafts.length ? '一键加入草稿（' + drafts.length + '）' : '一键加入';
+  const importDisabled = busy || !reviewQuality || !timelineImportQueue.size ||
+    [...timelineImportQueue.values()].some(timelineOverlapsImported);
+  $('reviewImportAdd').disabled = $('reviewTimelineImportAdd').disabled = importDisabled;
+  const waiting = Boolean(row && timelineImportQueue.has(timelineKey(row)));
+  $('reviewTimelineMerge').disabled = busy || waiting || !row || !timelineNeighbor(row);
+  $('reviewTimelineDelete').disabled = busy || waiting || !row;
+  $('reviewTimelineUndo').disabled = busy || !timelineUndo.length;
+  const automaticRow = timelineIsAutomatic(row);
+  $('reviewTimelineApply').disabled = busy || (!row && !removal) ||
+    Boolean(row?.workflow && !row.timelineId) || (!reviewQuality && !removal) ||
+    waiting;
+  $('reviewTimelineApply').textContent = automaticRow ? '移到待添加' : replace ? '应用到 01' : '加入 01';
+  if (row) $('reviewTimelineSelection').textContent = (row.label || row.name) + ' · ' +
+    row.startS.toFixed(3) + '–' + row.endS.toFixed(3) + ' s';
+  else $('reviewTimelineSelection').textContent = removal ? '待删除 · ' +
+    removal.bases.filter(base => base.workflow).map(base => base.label || base.name).join('、') : '';
+  $('reviewPlaySelected').disabled = !selectedReviewRange;
+}
+
+function timelineDeleteSelected() {
+  const row = timelineSelectedRow();
+  if (!row || timelineImportQueue.has(timelineKey(row)) || changingReviewSegment || registeringSuggestion) return;
+  const group = timelineGroup(row);
+  if (group.bases.some(base => base.workflow) && !window.confirm('删除选中分段？应用到 01 后生效。')) return;
+  const remaining = group.parts.find(part => timelineKey(part) !== timelineKey(row));
+  timelineCommit([group], [timelineKey(row)], [], remaining);
+}
+
+function timelineUndoEdit() {
+  if (changingReviewSegment || registeringSuggestion) return;
+  const previous = timelineUndo.pop();
+  if (!previous) return;
+  timelineGroups = previous.groups;
+  timelineSelect(timelineRows().find(row => timelineKey(row) === previous.selected));
+  if (reviewSuggestionEvidence) renderReviewSuggestions();
+}
+
+function timelinePendingRemoval() {
+  return timelineGroups.findLast(group => !group.parts.length && group.bases.some(row => row.workflow));
+}
+
+async function timelinePublish(batch = null, {fromImportQueue = false, statusId = 'reviewTimelineStatus'} = {}) {
+  if (changingReviewSegment || registeringSuggestion ||
+      (batch ? !batch.length || !reviewQuality : $('reviewTimelineApply').disabled)) return;
+  const session = reviewSessionId, selected = timelineSelectedRow();
+  const group = batch ? null : selected ? timelineGroup(selected) : timelinePendingRemoval();
+  if (!batch && !group) return;
+  const replace = group ? group.bases.flatMap(row => row.workflow ? [row.workflow] : []) : [];
+  const parts = batch || (replace.length ? group.parts : selected ? [selected] : []);
+  const committedGroups = batch ? new Set(parts.map(timelineGroup)) : new Set([group]);
+  const used = new Set(reviewSegments.filter(row => row.workflow &&
+    !replace.some(identity => identity.clip === row.workflow.clip)).map(row => row.name));
+  const clips = [...parts].sort((a,b) => a.startS - b.startS).map(row => {
+    const base = (row.name || 'clip').slice(0, 85);
+    const name = reviewSuggestionName(0, used, /^[a-z0-9][a-z0-9_-]*$/.test(base) ? base : 'clip');
+    used.add(name);
+    return {name, start_s:row.startS, end_s:row.endS, label:row.label || null,
+      category:row.category || 'normal', source:row.source || (row.suggested ? 'auto' : 'manual')};
+  });
+  changingReviewSegment = true;
+  refreshTimelineActions();
+  const status = $(statusId);
+  status.textContent = '正在登记' + (batch ? ' ' + clips.length + ' 段' : '') + '…';
+  $('reviewTimelineProgress').hidden = false;
+  try {
+    const result = await post('/api/workflow-segments/timeline', {session_id:session, replace, clips,
+      nonoverlapping:Boolean(batch)});
+    notifyEgoCaptureUpdated();
+    if (session !== reviewSessionId) return;
+    timelineGroups = timelineGroups.flatMap(item => {
+      if (!committedGroups.has(item)) return [item];
+      const rest = item.parts.filter(row => !parts.includes(row));
+      return rest.length ? [{...item,parts:rest}] : [];
+    });
+    if (reviewSuggestionSettings) {
+      const edited = [...committedGroups].flatMap(item => item.bases).filter(row => row.editKey && !parts.some(part =>
+        sameSuggestionInterval(row, part.startS, part.endS)));
+      if (edited.length) {
+        for (const row of edited) reviewSuggestionSettings.dismissed.add(row.editKey);
+        saveSuggestionSettings(reviewSuggestionSettings, '');
+      }
+    }
+    timelineUndo = [];
+    timelineSelection = null;
+    if (fromImportQueue) for (const row of parts) timelineImportQueue.delete(timelineKey(row));
+    pendingReviewSegment = !fromImportQueue && result.clips.length ? {session, name:result.clips[0].segmentId} : null;
+    await loadSessionDetail(session);
+    if (session !== reviewSessionId) return;
+    status.textContent = result.manualEventsWarning || (clips.length ?
+      clips.length + ' 段已登记，可在 01 查看进度。' : '已从工作流 01 撤下。');
+    if (batch && !fromImportQueue && result.clips.length && !$('review').hidden)
+      navigateToSuggestedWorkflow(result.clips[0]);
+  } catch (error) {
+    if (session === reviewSessionId) status.textContent = error.message;
+  } finally {
+    $('reviewTimelineProgress').hidden = true;
+    changingReviewSegment = false;
+    refreshTimelineActions();
+  }
+}
+
+function moveReviewTimeline(anchor, ratio, span) {
+  span = Math.min(reviewDuration, Math.max(.2, span));
+  if (!(span > 0)) return;
+  const start = Math.min(reviewDuration - span, Math.max(0, anchor - ratio * span));
+  timelineView = [start, start + span];
+  if (!timelineDraw) timelineDraw = requestAnimationFrame(() => {
+    timelineDraw = 0;
+    drawReviewTouchCurve();
+  });
+}
+
+function timelineZoom(factor) {
+  const [start, end] = reviewTouchBounds(), span = end - start;
+  const anchor = Math.min(end, Math.max(start, reviewTimeS ?? (start + end) / 2));
+  moveReviewTimeline(anchor, (anchor - start) / span, span * factor);
+}
+
+function positionReviewBand(band, from, to, start, end) {
+  band.style.left = ((from - start) / (end - start) * 100) + '%';
+  band.style.width = ((to - from) / (end - start) * 100) + '%';
+}
+
+function renderReviewTouchBands(ranges, start, end) {
+  const track = $('reviewTouchSegments');
+  currentTouchBand = null;
+  reviewTouchBands = [];
+  const staged = row => timelineImportQueue.has(timelineKey(row));
+  const layers = [
+    ['automatic', '自动分段', ranges.filter(row => timelineIsAutomatic(row) && !staged(row))],
+    ['import', '已导入', ranges.filter(row => row.workflow || staged(row))],
+    ['recording', '录制／草稿', [
+      ...reviewTimelineActiveRanges().map(([startS,endS]) => ({
+        startS,endS,name:'录制',timelineSource:true,source:'manual'
+      })),
+      ...ranges.filter(row => !row.workflow && !timelineIsAutomatic(row))
+    ]]
+  ];
+  const lanes = layers.map(([layer, label, rows]) => {
+    const lane = document.createElement('div');
+    lane.className = 'review-touch-lane';
+    lane.dataset.layer = layer;
+    lane.setAttribute('aria-label', label);
+    const occupied = [];
+    for (const row of [...rows].sort((a,b) => a.startS - b.startS)) {
+      const from = Math.max(start, row.startS), to = Math.min(end, row.endS);
+      if (to <= from) continue;
+      let slot = occupied.findIndex(right => right <= from + .000001);
+      if (slot < 0) slot = occupied.length;
+      occupied[slot] = to;
+      const band = document.createElement('div'), name = row.label || row.name;
+      band.className = 'review-touch-segment';
+      band.dataset.timelineId = timelineKey(row);
+      const waiting = staged(row);
+      band.classList.toggle('suggested', timelineIsAutomatic(row) && !waiting);
+      band.classList.toggle('staged', waiting);
+      band.classList.toggle('multi-selected', timelineAutoSelection.has(band.dataset.timelineId));
+      band.classList.toggle('editing', band.dataset.timelineId === timelineSelection);
+      band.classList.toggle('recorded-source', Boolean(row.timelineSource));
+      band.style.top = slot * 25 + 'px';
+      band.title = name + ' · ' + row.startS.toFixed(3) + '–' + row.endS.toFixed(3) + ' s';
+      band.setAttribute('role', 'button');
+      band.setAttribute('tabindex', '0');
+      band.setAttribute('aria-label', band.title);
+      if (row.timelineSource) band.dataset.source = 'true';
+      positionReviewBand(band, from, to, start, end);
+      const caption = document.createElement('span');
+      caption.textContent = waiting ? '待添加 · ' + name : name;
+      if (waiting) band.setAttribute('aria-label', '待添加 · ' + band.title);
+      if (timelineIsAutomatic(row) && !waiting)
+        band.setAttribute('aria-pressed', String(timelineAutoSelection.has(band.dataset.timelineId)));
+      band.append(caption);
+      if (!row.timelineSource && !waiting && timelineBoundsFor(row)) {
+        band.classList.add('editable');
+        for (const [edge, label] of [['startS','调整起点'],['endS','调整终点']]) {
+          if (edge === 'startS' ? row.startS < start : row.endS > end) continue;
+          const marker = document.createElement('span');
+          marker.className = 'review-touch-edge';
+          marker.dataset.edge = edge;
+          marker.title = label;
+          band.append(marker);
+        }
+      }
+      lane.append(band);
+      reviewTouchBands.push({from,to,band,source:row,suggested:row.suggested});
+    }
+    lane.style.height = Math.max(1, occupied.length) * 25 + 'px';
+    return lane;
+  });
+  track.replaceChildren(...lanes);
+  $('reviewTouchLaneLabels').replaceChildren(...lanes.map(lane => {
+    const label = document.createElement('span');
+    label.textContent = lane.getAttribute('aria-label');
+    label.style.height = Number.parseFloat(lane.style.height) + 1 + 'px';
+    return label;
+  }));
+  if (timelineDrag?.previewBand) track.append(timelineDrag.previewBand);
+  const height = lanes.reduce((sum, lane) => sum + Number.parseFloat(lane.style.height) + 1, 0);
+  track.closest('.review-touch-chart').style.setProperty('--review-track-height', height + 'px');
+  track.hidden = !(end > start);
+  refreshTimelineActions();
+}
+
+function timelineTimeAt(event, box = $('reviewTouchSegments').getBoundingClientRect()) {
+  const [start, end] = reviewTouchBounds();
+  return start + (end - start) * Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
+}
+
+const timelineTrack = $('reviewTouchSegments');
+const timelineImportColumn = $('reviewRegisteredSegments');
+
+function clearTimelineImportDrag() {
+  timelineListDrag = null;
+  timelineImportColumn.classList.remove('drop-ready');
+  timelineTrack.querySelector('[data-layer="import"]')?.classList.remove('drop-ready');
+}
+
+function handleTimelineListDrop(event, target) {
+  if (!target || !timelineListDrag) return;
+  event.preventDefault();
+  if (event.type === 'dragover') {
+    target.classList.add('drop-ready');
+    event.dataTransfer.dropEffect = 'move';
+    return;
+  }
+  const rows = timelineSelectionForImport(timelineListDrag);
+  clearTimelineImportDrag();
+  stageTimelineSuggestions(rows);
+}
+
+timelineImportColumn.ondragover = timelineImportColumn.ondrop = event =>
+  handleTimelineListDrop(event, timelineImportColumn);
+timelineImportColumn.ondragleave = event => {
+  if (!timelineImportColumn.contains(event.relatedTarget)) timelineImportColumn.classList.remove('drop-ready');
+};
+timelineTrack.ondragover = timelineTrack.ondrop = event =>
+  handleTimelineListDrop(event, event.target.closest('[data-layer="import"]'));
+timelineTrack.ondragleave = event => {
+  const lane = event.target.closest('[data-layer="import"]');
+  if (lane && !lane.contains(event.relatedTarget)) lane.classList.remove('drop-ready');
+};
+
+function timelineDropTarget(event) {
+  return [timelineTrack.querySelector('[data-layer="import"]'), timelineImportColumn].find(target => {
+    if (!target) return false;
+    const box = target.getBoundingClientRect();
+    return event.clientX >= box.left && event.clientX <= box.right &&
+      event.clientY >= box.top && event.clientY <= box.bottom;
+  });
+}
+
+function previewTimelineRow(row, extend) {
+  if (timelineIsAutomatic(row) && !timelineImportQueue.has(timelineKey(row)))
+    selectTimelineSuggestion(row, extend);
+  else timelineSelect(row);
+}
+
+timelineTrack.onpointerdown = event => {
+  if (event.button !== 0 || changingReviewSegment || registeringSuggestion) return;
+  const band = event.target.closest('[data-timeline-id]');
+  const row = reviewTouchBands.find(item => item.band === band)?.source;
+  const time = timelineTimeAt(event);
+  if (row && timelineImportQueue.has(timelineKey(row))) {
+    event.preventDefault();
+    timelineSelect(row);
+    return;
+  }
+  if (timelineTool === 'cut') {
+    event.preventDefault();
+    $('reviewPlayer').focus({preventScroll:true});
+    if (row) timelineCut(row, time);
+    return;
+  }
+  const bounds = row && !row.timelineSource ? timelineBoundsFor(row) :
+    reviewTimelineActiveRanges().find(([lo, hi]) => lo <= time && time <= hi);
+  if (!bounds) {
+    if (row && !row.timelineSource) previewTimelineRow(row, event.shiftKey);
+    return;
+  }
+  event.preventDefault();
+  $('reviewPlayer').focus({preventScroll:true});
+  stopReviewPlayback();
+  const edge = event.target.closest('[data-edge]')?.dataset.edge;
+  timelineDrag = {pointer:event.pointerId, row, band, edge, time, x:event.clientX, y:event.clientY, bounds};
+  timelineTrack.setPointerCapture(event.pointerId);
+};
+timelineTrack.onpointermove = event => {
+  const drag = timelineDrag;
+  if (drag?.pointer !== event.pointerId || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3 &&
+      !drag.preview && !drag.drop) return;
+  drag.drop?.classList.remove('drop-ready');
+  drag.drop = timelineIsAutomatic(drag.row) && !drag.edge ? timelineDropTarget(event) : null;
+  if (drag.drop) {
+    drag.drop.classList.add('drop-ready');
+    drag.previewBand?.remove();
+    drag.preview = drag.previewBand = null;
+    return;
+  }
+  if (Math.abs(event.clientX - drag.x) < 3 && !drag.preview) return;
+  const [lo, hi] = drag.bounds, time = timelineSnap(timelineTimeAt(event), lo, hi);
+  const row = drag.row;
+  let startS, endS;
+  if (drag.edge === 'startS') [startS,endS] = [time,row.endS];
+  else if (drag.edge === 'endS') [startS,endS] = [row.startS,time];
+  else if (row && !row.timelineSource) {
+    const length = row.endS - row.startS;
+    startS = Math.min(hi - length, Math.max(lo, timelineSnap(row.startS + time - drag.time, lo, hi)));
+    endS = startS + length;
+  } else {
+    const origin = timelineSnap(drag.time, lo, hi);
+    [startS,endS] = [Math.min(origin,time),Math.max(origin,time)];
+  }
+  if (!timelineValid({startS,endS})) return;
+  drag.preview = {startS,endS};
+  const [start, end] = reviewTouchBounds();
+  if (!drag.previewBand) {
+    drag.previewBand = document.createElement('div');
+    drag.previewBand.className = 'review-touch-segment review-timeline-drag';
+    timelineTrack.append(drag.previewBand);
+  }
+  positionReviewBand(drag.previewBand, Math.max(start,startS), Math.min(end,endS), start,end);
+};
+function finishTimelineDrag(event) {
+  const drag = timelineDrag;
+  if (drag?.pointer !== event.pointerId) return;
+  timelineDrag = null;
+  drag.drop?.classList.remove('drop-ready');
+  drag.previewBand?.remove();
+  if (event.type === 'pointercancel') return;
+  if (timelineIsAutomatic(drag.row) && !drag.edge &&
+      Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 3 && timelineDropTarget(event)) {
+    stageTimelineSuggestions(timelineSelectionForImport(drag.row));
+    return;
+  }
+  if (!drag.preview) {
+    if (drag.row && !drag.row.timelineSource) previewTimelineRow(drag.row, event.shiftKey);
+    else seekReviewTime(drag.time);
+    return;
+  }
+  const original = drag.row && !drag.row.timelineSource ? drag.row : null;
+  const base = original || {name:'clip',source:'manual'};
+  const part = timelinePart(base, drag.preview.startS, drag.preview.endS);
+  timelineCommit(original ? [timelineGroup(original)] : [], original ? [timelineKey(original)] : [], [part], part);
+}
+timelineTrack.onpointerup = timelineTrack.onpointercancel = finishTimelineDrag;
+timelineTrack.onkeydown = event => {
+  if (!['Enter',' '].includes(event.key)) return;
+  const row = reviewTouchBands.find(item => item.band === event.target)?.source;
+  if (row && !row.timelineSource) {
+    event.preventDefault();
+    event.stopPropagation();
+    previewTimelineRow(row, event.shiftKey);
+  }
+};
+$('reviewTouchTrace').addEventListener('wheel', event => {
+  const box = timelineTrack.getBoundingClientRect();
+  const [start,end] = reviewTouchBounds(), span = end - start;
+  if (!box.width || !span || timelineDrag || event.target.closest('input,button,select')) return;
+  event.preventDefault();
+  const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1;
+  if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+    moveReviewTimeline(start + (event.deltaX || event.deltaY) * scale * span / box.width, 0, span);
+  } else {
+    const ratio = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
+    moveReviewTimeline(start + ratio * span, ratio, span * Math.exp(Math.max(-1, Math.min(1, event.deltaY * scale * .003))));
+  }
+}, {passive:false});
+$('reviewTimelineSelect').onclick = () => timelineSetTool('select');
+$('reviewTimelineCut').onclick = () => timelineSetTool('cut');
+$('reviewTimelineZoomIn').onclick = () => timelineZoom(.65);
+$('reviewTimelineZoomOut').onclick = () => timelineZoom(1.55);
+$('reviewTimelineFit').onclick = () => moveReviewTimeline(0, 0, reviewDuration);
+$('reviewTimelineDelete').onclick = timelineDeleteSelected;
+$('reviewTimelineUndo').onclick = timelineUndoEdit;
+$('reviewTimelineApply').onclick = () => {
+  const row = timelineSelectedRow();
+  if (timelineIsAutomatic(row)) stageTimelineSuggestions(timelineSelectionForImport(row));
+  else timelinePublish();
+};
+$('reviewTimelineBatch').onclick = () => {
+  const automatic = timelineAutomaticRows();
+  const selected = automatic.filter(row => timelineAutoSelection.has(timelineKey(row)));
+  if (automatic.length) stageTimelineSuggestions(selected.length ? selected : automatic);
+  else timelinePublish(timelineBatchCandidates().filter(row => !timelineIsAutomatic(row)));
+};
+for (const [id, statusId] of [['reviewImportAdd', 'reviewImportStatus'],
+  ['reviewTimelineImportAdd', 'reviewTimelineStatus']]) {
+  $(id).onclick = () => {
+    const rows = [...timelineImportQueue.values()];
+    if (rows.length && !rows.some(timelineOverlapsImported))
+      timelinePublish(rows, {fromImportQueue:true, statusId});
+  };
+}
+$('reviewPlaySelected').onchange = () => selectReviewRange(selectedReviewRange, reviewTimeS);
+$('reviewTimelineMerge').onclick = () => {
+  const row = timelineSelectedRow(), next = row && timelineNeighbor(row);
+  if (!next || changingReviewSegment || registeringSuggestion) return;
+  const part = timelinePart(row, row.startS, next.endS);
+  if (!timelineValid(part)) return;
+  timelineCommit([...new Set([timelineGroup(row), timelineGroup(next)])],
+    [timelineKey(row),timelineKey(next)], [part], part);
+};
+
+async function changeRegisteredReviewSegment(row, action) {
+  if (action !== 'delete' || changingReviewSegment || registeringSuggestion) return;
+  const session = reviewSessionId;
+  if (!window.confirm('删除片段「' + (row.label || row.name) + '」？这会从工作流 01 撤下该段。')) return;
+  changingReviewSegment = true;
+  refreshTimelineActions();
+  try {
+    await post('/api/workflow-segments/change', {session_id:session, identity:row.workflow, action});
+    notifyEgoCaptureUpdated();
+    if (session === reviewSessionId) {
+      timelineGroups = timelineGroups.filter(group => !group.bases.some(base => base.workflow?.clip === row.workflow.clip));
+      timelineUndo = [];
+      if (selectedReviewRange?.workflow?.clip === row.workflow.clip) timelineSelection = selectedReviewRange = null;
+      await loadSessionDetail(session);
+    }
+  } catch (error) { if (session === reviewSessionId) toast(error.message); }
+  finally { changingReviewSegment = false; refreshTimelineActions(); }
+}
+
 function drawReviewTouchCurve() {
   const [start, end] = reviewTouchBounds();
   visibleReviewTouchCurves = reviewTouchCurves.map(curve => ({
@@ -3753,9 +4703,11 @@ function drawReviewTouchCurve() {
   const markers = reviewTouchEvents.events.filter(({t_s}) => t_s >= start && t_s <= end);
   const hasCurve = visibleReviewTouchCurves.length > 0;
   const trace = $('reviewTouchTrace');
-  trace.hidden = start >= end || (!hasCurve && !spans.length && !markers.length);
+  const ranges = timelineRows();
+  trace.hidden = start >= end;
   trace.classList.toggle('no-touch-curves', !hasCurve);
-  $('reviewTouchTitle').textContent = hasCurve ? '触觉响应' : '触觉事件';
+  $('reviewTouchTitle').textContent = hasCurve ? '触觉响应' : spans.length || markers.length ? '触觉事件' : '分段';
+  renderReviewTouchBands(ranges, start, end);
   $('reviewEventKey').hidden = !spans.length && !markers.length;
   if (trace.hidden) return;
   const canvas = $('reviewTouchCurve');
@@ -3767,6 +4719,22 @@ function drawReviewTouchCurve() {
   const ctx = canvas.getContext('2d');
   ctx.scale(ratio, ratio);
   const xAt = time => (time - start) / (end - start) * width;
+  for (const {from, to, suggested, source} of reviewTouchBands) {
+    if (source.timelineSource) continue;
+    const left = xAt(from), right = xAt(to);
+    ctx.fillStyle = suggested ? 'rgba(100, 173, 230, .08)' : 'rgba(100, 173, 230, .16)';
+    ctx.fillRect(left, 0, right - left, height);
+    ctx.strokeStyle = suggested ? '#4d7798' : '#82b6d7';
+    ctx.setLineDash(suggested ? [3, 3] : []);
+    ctx.beginPath();
+    for (const edge of [left, right]) {
+      const x = Math.max(.5, Math.min(width - .5, Math.round(edge) + .5));
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, height);
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
   ctx.fillStyle = 'rgba(85, 201, 169, .13)';
   for (const span of spans) {
     const from = xAt(Math.max(start, span.start_s));
@@ -3849,13 +4817,30 @@ function drawReviewTouchCurve() {
 new ResizeObserver(entries => {
   if (entries[0].contentRect.width) drawReviewTouchCurve();
 }).observe($('reviewTouchCurve'));
+const timelineRuler = $('reviewTouchTicks');
+let timelineScrub = null, timelineScrubFrame = 0;
+timelineRuler.onpointerdown = event => {
+  if (event.button !== 0) return;
+  $('reviewPlayer').focus({preventScroll:true});
+  timelineRuler.setPointerCapture(event.pointerId);
+  timelineScrub = event.pointerId;
+  seekReviewTime(timelineTimeAt(event));
+};
+timelineRuler.onpointermove = event => {
+  if (timelineScrub !== event.pointerId) return;
+  const time = timelineTimeAt(event);
+  cancelAnimationFrame(timelineScrubFrame);
+  timelineScrubFrame = requestAnimationFrame(() => seekReviewTime(time));
+};
+timelineRuler.onpointerup = timelineRuler.onpointercancel = event => {
+  if (timelineScrub !== event.pointerId) return;
+  timelineScrub = null;
+  cancelAnimationFrame(timelineScrubFrame);
+  if (event.type === 'pointerup') seekReviewTime(timelineTimeAt(event));
+};
 $('reviewTouchCurve').onclick = event => {
-  const [start, end] = reviewTouchBounds();
-  const box = event.currentTarget.getBoundingClientRect();
-  if (box.width && end > start) {
-    $('reviewPlayer').focus({preventScroll:true});
-    seekReviewTime(start + (end - start) * (event.clientX - box.left) / box.width);
-  }
+  $('reviewPlayer').focus({preventScroll:true});
+  seekReviewTime(timelineTimeAt(event));
 };
 
 function positionReviewTouchCursor(time) {
@@ -3863,6 +4848,13 @@ function positionReviewTouchCursor(time) {
   const [start, end] = reviewTouchBounds();
   cursor.hidden = !Number.isFinite(time) || time < start || time > end || end <= start;
   if (!cursor.hidden) cursor.style.left = ((time - start) / (end - start) * 100) + '%';
+  const active = cursor.hidden ? null : reviewTouchBands.findLast(row => !row.source.timelineSource && row.from <= time &&
+    (time < row.to || (time === end && time === row.to)))?.band;
+  if (active !== currentTouchBand) {
+    currentTouchBand?.classList.remove('current');
+    active?.classList.add('current');
+    currentTouchBand = active;
+  }
   return !cursor.hidden;
 }
 
@@ -3888,9 +4880,8 @@ function updateReviewCursor(time) {
 function seekReviewTime(time, tolerance = .15) {
   stopReviewPlayback();
   if (!Number.isFinite(time) || !reviewSessionId) return;
-  const start = selectedReviewRange?.startS ?? 0;
-  const end = selectedReviewRange?.endS ?? reviewDuration;
-  time = Math.max(start, Math.min(time, selectedReviewRange ? Math.max(start, end - .000001) : end));
+  const [start, end] = reviewPlaybackBounds();
+  time = Math.max(start, Math.min(time, $('reviewPlaySelected').checked ? Math.max(start, end - .000001) : end));
   if (reviewLast >= reviewFirst) {
     const next = Math.min(reviewLast, Math.max(reviewFirst, lowerReviewFrame(time)));
     const previous = Math.max(reviewFirst, next - 1);
@@ -3965,20 +4956,12 @@ function selectReviewRange(range, position = null) {
   stopReviewPlayback();
   const previous = selectedReviewRange;
   selectedReviewRange = range;
-  if (range && (range.session !== previous?.session || range.name !== previous.name ||
-      range.startS !== previous.startS || range.endS !== previous.endS)) $('reviewAnnotations').open = true;
-  const picker = $('reviewSegment');
-  const custom = picker.querySelector('option[value=custom]');
-  if (range?.custom) {
-    if (!custom) picker.add(new Option('自选区间', 'custom'));
-    picker.value = 'custom';
-  } else {
-    custom?.remove();
-  }
-  reviewFirst = range ? lowerReviewFrame(range.startS) : 0;
-  reviewLast = range ? lowerReviewFrame(range.endS) - 1 : reviewFrames.length - 1;
+  timelineSelection = range ? timelineKey(range) : null;
+  if (timelineSelection !== (previous ? timelineKey(previous) : null)) $('reviewPlaySelected').checked = false;
+  const [start, end] = reviewPlaybackBounds();
+  reviewFirst = lowerReviewFrame(start);
+  reviewLast = $('reviewPlaySelected').checked ? lowerReviewFrame(end) - 1 : reviewFrames.length - 1;
   const count = Math.max(0, reviewLast - reviewFirst + 1);
-  const start = range?.startS ?? 0, end = range?.endS ?? reviewDuration;
   const slider = $('reviewSlider');
   const qcRate = count > 1 ? (count - 1) / (reviewFrames[reviewLast].t_s - reviewFrames[reviewFirst].t_s) : 0;
   $('reviewStereoRate').textContent = reviewStereoCache ? reviewStereoCache.fps.toFixed(1) + ' fps · 共享双目缓存'
@@ -3991,7 +4974,7 @@ function selectReviewRange(range, position = null) {
   $('reviewTimelineStart').textContent = formatReviewTime(start);
   $('reviewTimelineEnd').textContent = formatReviewTime(end);
   drawReviewTouchCurve();
-  if (position !== null && position >= start && (range ? position < end : position <= end)) {
+  if (position !== null && position >= start && position <= end) {
     seekReviewTime(position);
   } else {
     showReviewFrame(count ? reviewFirst : -1, count ? null : start);
@@ -4006,15 +4989,6 @@ function selectReviewRange(range, position = null) {
                                range.startS, range.endS)));
     }
   }
-}
-function clearReviewDraft() {
-  $('workflowSegmentName').value = '';
-  $('workflowSegmentStart').value = '';
-  $('workflowSegmentEnd').value = '';
-  $('workflowSegmentCategory').value = 'normal';
-  $('workflowSegmentLabel').value = '';
-  reviewDraftSource = 'manual';
-  $('workflowSegmentStatus').textContent = '';
 }
 function renderReviewSegments(segments, id, position) {
   const select = $('reviewSegment'), previous = selectedReviewRange;
@@ -4039,53 +5013,14 @@ function renderReviewSegments(segments, id, position) {
   if (index < 0 && reviewTaskRange) index = segments.findIndex(row =>
     row.startS === reviewTaskRange[0] && row.endS === reviewTaskRange[1]);
   select.value = index < 0 ? '' : String(index);
-  chooseReviewSegment(wanted ? null : position);
+  chooseReviewSegment(wanted ? segments[index]?.startS ?? position : position);
 }
-function chooseReviewSegment(position = null) {
+function chooseReviewSegment(position = reviewTimeS) {
   const value = $('reviewSegment').value;
-  if (value === 'custom') return;
-  const row = value === '' ? reviewSegments.find(item => reviewTaskRange &&
-    item.startS === reviewTaskRange[0] && item.endS === reviewTaskRange[1]) : reviewSegments[Number(value)];
+  const row = value === '' ? null : reviewSegments[Number(value)];
   selectReviewRange(row ? {...row, session:reviewSessionId} : null, position);
-  if (!row) {
-    clearReviewDraft();
-    return;
-  }
-  $('workflowSegmentName').value = row.name;
-  $('workflowSegmentStart').value = String(row.startS);
-  $('workflowSegmentEnd').value = String(row.endS);
-  $('workflowSegmentLabel').value = row.label || '';
-  reviewDraftSource = row.source || (row.guided ? 'guided' : 'manual');
-  const options = [...$('workflowSegmentCategory').options];
-  $('workflowSegmentCategory').value = row.category === 'attempt'
-    ? (row.outcome === 'failed' ? 'miss' : 'normal')
-    : options.some(option => option.value === row.category) ? row.category : 'reference';
-  $('workflowSegmentStatus').textContent = row.workflow ? '该区间已加入工作流。' : '核对双目和触觉后可加入工作流。';
 }
 $('reviewSegment').addEventListener('change', () => chooseReviewSegment());
-$('reviewPreviewRange').onclick = () => {
-  const start = $('workflowSegmentStart').valueAsNumber, end = $('workflowSegmentEnd').valueAsNumber;
-  if (!(start >= 0 && end > start && end <= reviewDuration)) {
-    $('workflowSegmentStatus').textContent = '起止时间须在本次录制内，且终点晚于起点。';
-    return;
-  }
-  if (reviewTaskRange && (start < reviewTaskRange[0] || end > reviewTaskRange[1])) {
-    $('workflowSegmentStatus').textContent = '请选择正式任务内的时间。';
-    return;
-  }
-  if (!activeReviewInterval(start, end)) {
-    $('workflowSegmentStatus').textContent = '这段跨过了暂停，请在暂停前后分别选段。';
-    return;
-  }
-  $('reviewSegment').value = '';
-  $('workflowSegmentStatus').textContent = '已应用自选区间。';
-  selectReviewRange({startS:start,endS:end,name:'自选区间',session:reviewSessionId,custom:true});
-};
-for (const [button,target] of [['reviewMarkStart','workflowSegmentStart'],['reviewMarkEnd','workflowSegmentEnd']]) {
-  $(button).onclick = () => {
-    if (reviewTimeS !== null) $(target).value = String(reviewTimeS);
-  };
-}
 window.openCaptureSegment = (session, name) => openSessionReview(session, name).catch(error => toast(error.message));
 
 function decodeReviewImage(url, current) {
@@ -4110,7 +5045,8 @@ function showReviewExo(view, matched) {
   const {camera, figure, status, video, empty, download} = view;
   const raw = !matched;
   figure.classList.toggle('review-camera-unsynced', raw);
-  status.firstChild.nodeValue = raw ? '原片预览 · 未对时' : view.syncLabel;
+  const previewLabel = view.syncLabel ? view.syncLabel + ' · 此刻无匹配帧，显示原片' : '原片预览 · 未对时';
+  status.firstChild.nodeValue = raw ? previewLabel : view.syncLabel;
   status.title = raw && view.syncLabel ? '当前时刻无对应帧' : camera.reason || '';
   download.hidden = !raw || !view.originalUnavailable;
   const showVideo = raw && Boolean(camera.video_url) && !view.originalUnavailable;
@@ -4347,9 +5283,23 @@ reviewViewport.visualViewport?.addEventListener('resize', syncReviewPlayerViewpo
 reviewViewport.visualViewport?.addEventListener('scroll', syncReviewPlayerViewport, {passive:true});
 new ResizeObserver(syncReviewPlayerViewport).observe(pinnedReviewPlayer);
 $('reviewPlayer').addEventListener('keydown', event => {
-  if (event.target.id === 'reviewCameraGrid' || event.ctrlKey || event.altKey || event.metaKey ||
-      (event.target.id !== 'reviewSlider' && event.target.closest('button,input,select,a,video'))) return;
-  if (event.key === ' ') {
+  if (event.target.id === 'reviewCameraGrid' || event.altKey ||
+      event.target.closest('input:not(#reviewSlider),textarea,select,[contenteditable="true"]')) return;
+  const key = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && key === 'z' && !event.shiftKey) {
+    event.preventDefault();
+    timelineUndoEdit();
+    return;
+  }
+  if (event.ctrlKey || event.metaKey) return;
+  if (key === 'c' || key === 'v') {
+    timelineSetTool(key === 'c' ? 'cut' : 'select');
+  } else if (key === 'delete' || key === 'backspace') {
+    timelineDeleteSelected();
+  } else if (key === '+' || key === '=' || key === '-') {
+    timelineZoom(key === '-' ? 1.55 : .65);
+  } else if (event.target.id !== 'reviewSlider' && event.target.closest('button,a,video')) return;
+  else if (event.key === ' ') {
     if (!event.repeat) toggleReviewPlayback();
   } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
     const step = event.key === 'ArrowLeft' ? -1 : 1;
@@ -4717,8 +5667,9 @@ for (const tab of captureTabs) {
 window.addEventListener('message', event => {
   if (event.source !== window.parent || event.origin !== location.origin) return;
   const {type,sessionId,clip,message} = event.data || {};
-  if (type === 'ego-capture-workflow-error' && selectedReviewRange?.workflow?.clip === clip && selectedSessionId === sessionId) {
-    toast(message);
+  if (type === 'ego-capture-workflow-error' && selectedSessionId === sessionId) {
+    if (reviewJoinTarget?.clip === clip) $('reviewSuggestionStatus').textContent += '。打开 01 失败。' + message;
+    else if (selectedReviewRange?.workflow?.clip === clip) toast(message);
   }
   if (type === 'ego-capture-open-review' && typeof sessionId === 'string' && /^[a-z0-9_-]{1,96}$/i.test(sessionId)) {
     openSessionReview(sessionId).catch(error => toast(error.message));
@@ -4928,7 +5879,7 @@ async function stopRecording() {
       const incomplete = Object.keys(r.exo || {}).filter(role => r.exo[role].status !== 'saved');
       toast(incomplete.length ? '会话已保存，EXO 视频不完整：' + incomplete.join('、') : '会话已保存，请在 02 添加 EXO 原片并复核');
     }
-    await loadSessions();
+    await loadSessions({afterChange:true});
     if (r.session_id) await openIntake(r.session_id);
   }
   catch (e) { toast(e.message); }
@@ -4945,7 +5896,7 @@ $('process').addEventListener('click', async () => {
   try {
     const job = await post('/api/process', { session_id:id });
     if (selectedSessionId === id) renderQualityJob(job);
-    void loadSessions().catch(() => {});
+    void loadSessions({afterChange:true}).catch(() => {});
     await pollState();
   } catch (error) {
     if (selectedSessionId === id) {
@@ -5161,6 +6112,8 @@ async function pollTouch() {
     touchStaleSince = 0;
     if (!livePreviewVisible()) return;
     window.recordingWorld?.updateGloveJoints(t.joints || {});
+    renderEmfHemisphere('left', t.glove && !t.glove_stale && !t.glove.stale ? t.glove.emf_hemisphere : null);
+    renderEmfHemisphere('right', t.glove_right && !t.glove_right.stale ? t.glove_right.emf_hemisphere : null);
     if (!detail) {
       if (now - lastQuickTouchDraw >= 130) {
         lastQuickTouchDraw = now;
@@ -5273,8 +6226,7 @@ async function pollState() {
   finally { stateBusy = false; }
 }
 
-pollState().then(async () => {
-  await Promise.all([loadSessions(), loadImports()]);
+Promise.all([loadSessions(), pollState()]).then(async () => {
   if (!sessions.length && !state?.recording && $('tabDirectory').getAttribute('aria-selected') === 'true') {
     await showCaptureTab('calib');
   }
@@ -5282,6 +6234,7 @@ pollState().then(async () => {
     await window.openContactCalibration?.(selectedSessionId, {firstPart:true});
   }
 }).catch(error => toast(error.message));
+loadImports().catch(error => toast(error.message));
 setInterval(pollMeta, 200);
 setInterval(pollTouch, 50);
 setInterval(pollState, 2000);

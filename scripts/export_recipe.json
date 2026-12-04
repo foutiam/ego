@@ -1,0 +1,3611 @@
+[
+  {
+    "source": null,
+    "dest": ".gitattributes",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": ".gitignore",
+    "dest": ".gitignore",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "b36164aaf1f9b0d197d43ea1408082f33caca94c61d0e1b817397a0dc6336b92"
+  },
+  {
+    "source": null,
+    "dest": "LICENSE-THIRD-PARTY.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "README.md",
+    "dest": "README.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "d14921e3d5ee980b88099ba076fb33933b393cc81c9dae89176bb804a651a595"
+  },
+  {
+    "source": "_remote_hook/sitecustomize.py",
+    "dest": "_remote_hook/sitecustomize.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "adapters/fpose_shims/mycpp/__init__.py",
+    "dest": "adapters/fpose_shims/mycpp/__init__.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/__init__.py",
+    "dest": "adapters/fpose_shims/pytorch3d/__init__.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/_placeholder.py",
+    "dest": "adapters/fpose_shims/pytorch3d/_placeholder.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/loss.py",
+    "dest": "adapters/fpose_shims/pytorch3d/loss.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/ops.py",
+    "dest": "adapters/fpose_shims/pytorch3d/ops.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/renderer/__init__.py",
+    "dest": "adapters/fpose_shims/pytorch3d/renderer/__init__.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/renderer/mesh/__init__.py",
+    "dest": "adapters/fpose_shims/pytorch3d/renderer/mesh/__init__.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/renderer/mesh/rasterize_meshes.py",
+    "dest": "adapters/fpose_shims/pytorch3d/renderer/mesh/rasterize_meshes.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/renderer/mesh/shader.py",
+    "dest": "adapters/fpose_shims/pytorch3d/renderer/mesh/shader.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/renderer/mesh/textures.py",
+    "dest": "adapters/fpose_shims/pytorch3d/renderer/mesh/textures.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/structures.py",
+    "dest": "adapters/fpose_shims/pytorch3d/structures.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "adapters/fpose_shims/pytorch3d/transforms.py",
+    "dest": "adapters/fpose_shims/pytorch3d/transforms.py",
+    "owner": "02",
+    "closure": false
+  },
+  {
+    "source": "assets/calibration/left-block-installation.png",
+    "dest": "assets/calibration/left-block-installation.png",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "assets/calibration/left-block-print-a4.pdf",
+    "dest": "assets/calibration/left-block-print-a4.pdf",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": null,
+    "dest": "capture/README.md",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/configs/capture_config.json.example",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "capture/configs/service-config.json.example",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "code/depth_vla/__init__.py",
+    "dest": "code/depth_vla/__init__.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/depth_vla/resident_queue.py",
+    "dest": "code/depth_vla/resident_queue.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/depth_vla/retargeting_bridge.py",
+    "dest": "code/depth_vla/retargeting_bridge.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/depth_vla/rigid_object_state.py",
+    "dest": "code/depth_vla/rigid_object_state.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/__init__.py",
+    "dest": "code/ego_capture/__init__.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/application.py",
+    "dest": "code/ego_capture/application.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/bridge_process.py",
+    "dest": "code/ego_capture/bridge_process.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/browser_chunks.py",
+    "dest": "code/ego_capture/browser_chunks.py",
+    "owner": "capture",
+    "closure": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/camera_calibration.py",
+    "dest": "code/ego_capture/camera_calibration.py",
+    "owner": "capture",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "d515db5556b640484cbf3e083edf03d21d3b57ab8542dc86d61e1c13d4ce6369"
+  },
+  {
+    "source": "code/ego_capture/contact_calibration.py",
+    "dest": "code/ego_capture/contact_calibration.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/depth_model.py",
+    "dest": "code/ego_capture/depth_model.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/ego_head_world.py",
+    "dest": "code/ego_capture/ego_head_world.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/ego_imu_fusion.py",
+    "dest": "code/ego_capture/ego_imu_fusion.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/eval_gallery.py",
+    "dest": "code/ego_capture/eval_gallery.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/exo_calibration.py",
+    "dest": "code/ego_capture/exo_calibration.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/exo_camera.py",
+    "dest": "code/ego_capture/exo_camera.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/exo_review.py",
+    "dest": "code/ego_capture/exo_review.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/exo_station.py",
+    "dest": "code/ego_capture/exo_station.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/exo_stereo_world.py",
+    "dest": "code/ego_capture/exo_stereo_world.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/exo_wrists.py",
+    "dest": "code/ego_capture/exo_wrists.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/fiducial_registration.py",
+    "dest": "code/ego_capture/fiducial_registration.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/folder_import.py",
+    "dest": "code/ego_capture/folder_import.py",
+    "owner": "capture",
+    "closure": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/fused_wrists.py",
+    "dest": "code/ego_capture/fused_wrists.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/glove_cells.py",
+    "dest": "code/ego_capture/glove_cells.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/glove_clock.py",
+    "dest": "code/ego_capture/glove_clock.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/glove_surface_weights.py",
+    "dest": "code/ego_capture/glove_surface_weights.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/glove_touch_maps.py",
+    "dest": "code/ego_capture/glove_touch_maps.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/guided_capture.py",
+    "dest": "code/ego_capture/guided_capture.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/hand_frame_audit.py",
+    "dest": "code/ego_capture/hand_frame_audit.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/hand_mesh.py",
+    "dest": "code/ego_capture/hand_mesh.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/hand_mirror.py",
+    "dest": "code/ego_capture/hand_mirror.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/hand_openxr_tracking.py",
+    "dest": "code/ego_capture/hand_openxr_tracking.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/hand_pose_pipeline.py",
+    "dest": "code/ego_capture/hand_pose_pipeline.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/head_stereo_calibration.py",
+    "dest": "code/ego_capture/head_stereo_calibration.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/head_stereo_profiles.py",
+    "dest": "code/ego_capture/head_stereo_profiles.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/head_stereo_progress.py",
+    "dest": "code/ego_capture/head_stereo_progress.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/hevc_frames.py",
+    "dest": "code/ego_capture/hevc_frames.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/image_quality.py",
+    "dest": "code/ego_capture/image_quality.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/imported_recordings.py",
+    "dest": "code/ego_capture/imported_recordings.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/incoming_recordings.py",
+    "dest": "code/ego_capture/incoming_recordings.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/live_alignment.py",
+    "dest": "code/ego_capture/live_alignment.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/live_exo.py",
+    "dest": "code/ego_capture/live_exo.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/live_preview.py",
+    "dest": "code/ego_capture/live_preview.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/manual_events.py",
+    "dest": "code/ego_capture/manual_events.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/marker_layout.py",
+    "dest": "code/ego_capture/marker_layout.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/matrixhand_retarget_bridge.py",
+    "dest": "code/ego_capture/matrixhand_retarget_bridge.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/phone_page.py",
+    "dest": "code/ego_capture/phone_page.py",
+    "owner": "capture",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "80962d9749f432faf34cd61719caa00fe80effaa4e98cf0e4c64bfaeb8329da3"
+  },
+  {
+    "source": "code/ego_capture/policy_labels.py",
+    "dest": "code/ego_capture/policy_labels.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/pose_worker.py",
+    "dest": "code/ego_capture/pose_worker.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/qnbot_retarget_bridge.py",
+    "dest": "code/ego_capture/qnbot_retarget_bridge.py",
+    "owner": "capture",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "58d4ead8e66955a75d33be76e52261c6bab876951d1e85aeffd566714c25583a"
+  },
+  {
+    "source": null,
+    "dest": "code/ego_capture/qnbot_vendor_runtime.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "code/ego_capture/qr_display.py",
+    "dest": "code/ego_capture/qr_display.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/qr_sync.py",
+    "dest": "code/ego_capture/qr_sync.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/record_controls.py",
+    "dest": "code/ego_capture/record_controls.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/recorded_tactile.py",
+    "dest": "code/ego_capture/recorded_tactile.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/recording_mono_exo.py",
+    "dest": "code/ego_capture/recording_mono_exo.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/recording_world.py",
+    "dest": "code/ego_capture/recording_world.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/review_padding.py",
+    "dest": "code/ego_capture/review_padding.py",
+    "owner": "capture",
+    "closure": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/sdk_hand_delay_profiles.py",
+    "dest": "code/ego_capture/sdk_hand_delay_profiles.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/seeker_import.py",
+    "dest": "code/ego_capture/seeker_import.py",
+    "owner": "capture",
+    "closure": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/segment_edits.py",
+    "dest": "code/ego_capture/segment_edits.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/segment_publications.py",
+    "dest": "code/ego_capture/segment_publications.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/station_devices.py",
+    "dest": "code/ego_capture/station_devices.py",
+    "owner": "capture",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "4a3572213785f0680699af5f54c2baf345e8ac09df587fca25cfaad023aa7bd7"
+  },
+  {
+    "source": "code/ego_capture/station_paths.py",
+    "dest": "code/ego_capture/station_paths.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/stereo_display.py",
+    "dest": "code/ego_capture/stereo_display.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/stereo_quality.py",
+    "dest": "code/ego_capture/stereo_quality.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/tap_sync.py",
+    "dest": "code/ego_capture/tap_sync.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/tests_guided_capture.py",
+    "dest": "code/ego_capture/tests_guided_capture.py",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "code/ego_capture/tests_phone_page.py",
+    "dest": "code/ego_capture/tests_phone_page.py",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "4b32f29c7520bcd5360c542d1029e1e414987904f6e752375e611da9e29f2a9c"
+  },
+  {
+    "source": "code/ego_capture/tests_record_controls.py",
+    "dest": "code/ego_capture/tests_record_controls.py",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "code/ego_capture/time_model.py",
+    "dest": "code/ego_capture/time_model.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/timing_calibration.py",
+    "dest": "code/ego_capture/timing_calibration.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/timing_measurement.py",
+    "dest": "code/ego_capture/timing_measurement.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/timing_profiles.py",
+    "dest": "code/ego_capture/timing_profiles.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/touch_baseline_infer.py",
+    "dest": "code/ego_capture/touch_baseline_infer.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "fb5d7e15fd548b40cb1b2371de81fd74fd6c6925a9d461b1eca964d82855f671"
+  },
+  {
+    "source": "code/ego_capture/touch_layout.py",
+    "dest": "code/ego_capture/touch_layout.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/video_sources.py",
+    "dest": "code/ego_capture/video_sources.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/visuotactile_clock_profiles.py",
+    "dest": "code/ego_capture/visuotactile_clock_profiles.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/world_frame.py",
+    "dest": "code/ego_capture/world_frame.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/world_space.py",
+    "dest": "code/ego_capture/world_space.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/world_stream.py",
+    "dest": "code/ego_capture/world_stream.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/wrist_calibration.py",
+    "dest": "code/ego_capture/wrist_calibration.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/wrist_graph.py",
+    "dest": "code/ego_capture/wrist_graph.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/ego_capture/wrist_profiles.py",
+    "dest": "code/ego_capture/wrist_profiles.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/ego_capture/wrist_sigma.py",
+    "dest": "code/ego_capture/wrist_sigma.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "39df9c659e87a2f329157889528086ced31ddf6af96acaba26d091e929b2d011"
+  },
+  {
+    "source": "code/transparent_capture/__init__.py",
+    "dest": "code/transparent_capture/__init__.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/transparent_capture/calibration.py",
+    "dest": "code/transparent_capture/calibration.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/transparent_capture/contact_events.py",
+    "dest": "code/transparent_capture/contact_events.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/transparent_capture/dataset_builder.py",
+    "dest": "code/transparent_capture/dataset_builder.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/transparent_capture/device_probe.py",
+    "dest": "code/transparent_capture/device_probe.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/transparent_capture/glove_stream.py",
+    "dest": "code/transparent_capture/glove_stream.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/transparent_capture/loader.py",
+    "dest": "code/transparent_capture/loader.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/transparent_capture/qc.py",
+    "dest": "code/transparent_capture/qc.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/transparent_capture/robot_contact.py",
+    "dest": "code/transparent_capture/robot_contact.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/transparent_capture/session_recorder.py",
+    "dest": "code/transparent_capture/session_recorder.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/transparent_capture/synthetic.py",
+    "dest": "code/transparent_capture/synthetic.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/transparent_capture/tactile_layout.py",
+    "dest": "code/transparent_capture/tactile_layout.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/transparent_capture/tactile_observation.py",
+    "dest": "code/transparent_capture/tactile_observation.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/transparent_capture/tactile_viewer.py",
+    "dest": "code/transparent_capture/tactile_viewer.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/transparent_capture/time_sync.py",
+    "dest": "code/transparent_capture/time_sync.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/transparent_capture/virtual_hand.py",
+    "dest": "code/transparent_capture/virtual_hand.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/visuotactile/__init__.py",
+    "dest": "code/visuotactile/__init__.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/devices.py",
+    "dest": "code/visuotactile/devices.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "741e4c58313c9e58cf2eef8e2ee9fcbd174f3c5a0cf9ae3c48b69d2ccc6b92de"
+  },
+  {
+    "source": "code/visuotactile/ego_imu.py",
+    "dest": "code/visuotactile/ego_imu.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/emf_hemisphere.py",
+    "dest": "code/visuotactile/emf_hemisphere.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/main.py",
+    "dest": "code/visuotactile/main.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/visuotactile/matrixhand_protocol.py",
+    "dest": "code/visuotactile/matrixhand_protocol.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/mcap_read.py",
+    "dest": "code/visuotactile/mcap_read.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/pipeline.py",
+    "dest": "code/visuotactile/pipeline.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/pose.py",
+    "dest": "code/visuotactile/pose.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/protocol.py",
+    "dest": "code/visuotactile/protocol.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/serial_reader.py",
+    "dest": "code/visuotactile/serial_reader.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "code/visuotactile/skeleton_stream.py",
+    "dest": "code/visuotactile/skeleton_stream.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/storage.py",
+    "dest": "code/visuotactile/storage.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "code/visuotactile/train.py",
+    "dest": "code/visuotactile/train.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": null,
+    "dest": "common/README.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "common/__init__.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "scripts/data_root.py",
+    "dest": "common/data_root.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "996420340ab4f8f8615a328296f24e32cd9e6458348fb382f5c2cfa75ce0e825"
+  },
+  {
+    "source": null,
+    "dest": "common/node_runtime.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "configs/data-layout.json.example",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "configs/ego-capture-macos-requirements.txt",
+    "dest": "configs/ego-capture-macos-requirements.txt",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "configs/ego-capture-requirements.txt",
+    "dest": "configs/ego-capture-requirements.txt",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "configs/ego-capture.example.json",
+    "dest": "configs/ego-capture.example.json",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "configs/ego-capture.macos-matrixhand.example.json",
+    "dest": "configs/ego-capture.macos-matrixhand.example.json",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "configs/ego-exo-intrinsics.example.json",
+    "dest": "configs/ego-exo-intrinsics.example.json",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "configs/envs.json",
+    "dest": "configs/envs.json",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "eb166d7423231438f5318ae9e71fced2c2d0673c98fe4db028636568e8e446f5"
+  },
+  {
+    "source": "configs/glove-tactile-layout-v1.json",
+    "dest": "configs/glove-tactile-layout-v1.json",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": null,
+    "dest": "configs/models.json.example",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "configs/remote-release.json",
+    "dest": "configs/remote-release.json",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "97378c4c1638cc0e994dfe3485fbf9260c3eb23962e8f1641025aa5c99f590f1"
+  },
+  {
+    "source": null,
+    "dest": "configs/server-execution.json.example",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "configs/world-space-left.example.json",
+    "dest": "configs/world-space-left.example.json",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "docs/envs.md",
+    "dest": "docs/envs.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "14f8a55b63e769f7ad6c1707a09834259f6fae9902cca92db755a3eca5a5db46"
+  },
+  {
+    "source": "docs/remote.md",
+    "dest": "docs/remote.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "3d3d0a30e22d91601a7bd1b6118c8d3b22b66aef99869cd8733d287d99123c17"
+  },
+  {
+    "source": "docs/storage.md",
+    "dest": "docs/storage.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "bca0c15ea3ab70ac6c7c4e5dad93d944ef2a789e245a0daf76366fc0c1e29342"
+  },
+  {
+    "source": "docs/verification.md",
+    "dest": "docs/verification.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "bf83444bbdf0fdf54fd5e0d676ab4aa953d48485d9ea9bc2f3e42226531a2910"
+  },
+  {
+    "source": null,
+    "dest": "envs/README.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "envs/_ego_conda_activate.py",
+    "dest": "envs/_ego_conda_activate.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "envs/build.py",
+    "dest": "envs/build.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "9d0ab2c9f1d2ca1b3cfbfe0e1640f2b93400107a2c54bda7598aa4cd34285b62"
+  },
+  {
+    "source": "envs/ego-gpu/conda-linux-64.txt",
+    "dest": "envs/ego-gpu/conda-linux-64.txt",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "envs/ego-gpu/conda-win-64.txt",
+    "dest": "envs/ego-gpu/conda-win-64.txt",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "envs/ego-gpu/requirements.txt",
+    "dest": "envs/ego-gpu/requirements.txt",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "envs/ego-main/conda-linux-64.txt",
+    "dest": "envs/ego-main/conda-linux-64.txt",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "envs/ego-main/conda-win-64.txt",
+    "dest": "envs/ego-main/conda-win-64.txt",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "envs/ego-main/requirements.txt",
+    "dest": "envs/ego-main/requirements.txt",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "envs/ego-recon/conda-linux-64.txt",
+    "dest": "envs/ego-recon/conda-linux-64.txt",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "envs/ego-recon/conda-win-64.txt",
+    "dest": "envs/ego-recon/conda-win-64.txt",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "envs/ego-recon/requirements.txt",
+    "dest": "envs/ego-recon/requirements.txt",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": null,
+    "dest": "nodes/01/README.md",
+    "owner": "01",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/01/entry.py",
+    "owner": "01",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/01/node.json",
+    "owner": "01",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/02/README.md",
+    "owner": "02",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/02/entry.py",
+    "owner": "02",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/02/node.json",
+    "owner": "02",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/03/README.md",
+    "owner": "03",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/03/entry.py",
+    "owner": "03",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/03/node.json",
+    "owner": "03",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/04/README.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/04/node.json",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/05/README.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/05/node.json",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/06/README.md",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/06/entry.py",
+    "owner": "06",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/06/node.json",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/15/README.md",
+    "owner": "15",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/15/entry.py",
+    "owner": "15",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "nodes/15/node.json",
+    "owner": "15",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/index.html",
+    "dest": "outputs/toporetarget-human-pilot-20261026/index.html",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "6f02161a0c9ae077a989c1a7120673540c02f0a3def35dacaa1aa789e57d8747"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/batch-controls.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/batch-controls.css",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/batch-controls.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/batch-controls.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/catalog-notes.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/catalog-notes.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/clip-catalog.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/clip-catalog.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "f1872be50968ba0135e2869f82628c6dcacc3c00900cad93ec11ad15cd1e7683"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/clip-catalog.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/clip-catalog.json",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "3ebbbad7949bdd29f886b34d3fcf5df18f9f23b6f03b06ed19d70ee3f0d801c4"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/HAND03_INTERFACE.md",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/HAND03_INTERFACE.md",
+    "owner": "03",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/anchored_contact_tracker.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/anchored_contact_tracker.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/assets/__init__.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/assets/__init__.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/assets/reader.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/assets/reader.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/association_hypotheses.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/association_hypotheses.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/baselines.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/baselines.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/contact_visual_v7.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/contact_visual_v7.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/emf_reconstruct.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/emf_reconstruct.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "a33ea8247667a73f06e018e5cac83547b3db9c8e2377b3acfa99e28522690ac2"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/generic_cup_estimator.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/generic_cup_estimator.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/generic_cup_observations.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/generic_cup_observations.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/generic_video_observations.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/generic_video_observations.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/gpu_budget.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/gpu_budget.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/hand03_clean.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/hand03_clean.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/hand03_clean_v2.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/hand03_clean_v2.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/hand03_clean_v3.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/hand03_clean_v3.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/hand03_emf_tip_ik.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/hand03_emf_tip_ik.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/object_identity_support.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/object_identity_support.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/object_initial_seeds.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/object_initial_seeds.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/object_observation_separation.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/object_observation_separation.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/object_profiles.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/object_profiles.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "6e46d1a188347ffd28ee09fef63f8fc72b62ee5764d743d3ead51d48657e0c63"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/observation_cache.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/observation_cache.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/parallel_visual_fits.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/parallel_visual_fits.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/perception.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/perception.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "06036ee92840715f153d75671d18434cf090f2a60bf8e111919a5cec3d90fdf4"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/pipeline.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/pipeline.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "fb58d2d67c29d1466e8855eb12093e2c45e5c2607913f6c584b3a007f21aa907"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/prepare_raw.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/prepare_raw.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "02ef2c2ffd616da4be0d559820ac18f33e17d8e3ecc71cb0e65cc0c97581090a"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/ram_budget.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/ram_budget.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/refine_target_observations.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/refine_target_observations.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/render_retarget.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/render_retarget.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "24f80eb6015a95815d5fa3e8eec811904438f17efcc3f98e48975c1f848a20f6"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/retarget.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/retarget.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_complete.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_complete.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_freespace.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_freespace.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_library_import.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_library_import.py",
+    "owner": "15",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_library_package.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_library_package.py",
+    "owner": "15",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_object_model.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_object_model.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "274355d3e86445234f9ebdde478fdd26a730261adc87cac94a292743bca60c5b"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_p2p_child.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_p2p_child.py",
+    "owner": "15",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_prep.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_prep.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_primitive.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_primitive.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_reconstruct.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_reconstruct.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "1c5dff9dcf7336f96710795bcb070153b54165f012ecf349a31b77f2d937ee43"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_axis_sign.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_axis_sign.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_base.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_base.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_depth_cache.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_depth_cache.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_depth_check.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_depth_check.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_evidence.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_evidence.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_exo_assist.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_exo_assist.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "8890fb29bf98116c0070dc178fd859cc0eb9b070edb7fa9b8762e2f6430d8ef7"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_exo_constraint.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_exo_constraint.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_exo_masks.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_exo_masks.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_eye_consistency.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_eye_consistency.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_gpu_peaks.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_gpu_peaks.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "f16d07a64431f7ef2181b275327e347e9e3e7422b8e085e5c089396d628471f9"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_gray_frames.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_gray_frames.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_hevc_frames.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_hevc_frames.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_identity_guard.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_identity_guard.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_object_model.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_object_model.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "90523edebd4ec14d183384222f17bd1d5e2448f839b118b340a3ef253c9e31e2"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_pose_measure.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_pose_measure.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_resmon.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_resmon.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_scene_detect.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_scene_detect.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_seg_source.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_seg_source.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_support.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_support.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_traj_consistency.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s02_traj_consistency.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s12_silhouette_stereo.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s12_silhouette_stereo.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s1_motion_identity.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s1_motion_identity.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s1_sam2gd_segment.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s1_sam2gd_segment.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s1_static_segments.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s1_static_segments.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s3_camera_smoothing.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s3_camera_smoothing.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_graph.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_graph.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_object.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_object.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_pipeline.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_pipeline.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_segment.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_segment.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_stereo_depth.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_stereo_depth.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_touch.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_touch.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_track.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4_track.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4v3_contact.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4v3_contact.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4v3_graph.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4v3_graph.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4v3_modes.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4v3_modes.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4v3_pipeline.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s4v3_pipeline.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s7_box_mesh.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s7_box_mesh.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s7_cup_mesh.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s7_cup_mesh.py",
+    "owner": "15",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/sequence_contact_tracker.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/sequence_contact_tracker.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/shared_v2_pilot.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/shared_v2_pilot.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "a41e4e7a890a216c1bacd5bcfa8451108c67f0c5f338cf5031c1fc723682f1e8"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/source_clock_30hz.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/source_clock_30hz.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/target_appearance.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/target_appearance.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/unified_pipeline.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/unified_pipeline.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/upstream_bindings.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/upstream_bindings.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/upstream_perception_job.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/upstream_perception_job.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_automatic_masks.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_automatic_masks.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_bracketed_grasp.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_bracketed_grasp.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_bracketed_release.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_bracketed_release.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_candidate_pipeline.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_candidate_pipeline.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_candidate_sequence.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_candidate_sequence.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_cloud_cache.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_cloud_cache.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_cross_release.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_cross_release.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_cup_evidence.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_cup_evidence.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_depth_attribution.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_depth_attribution.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_depth_evidence.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_depth_evidence.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_directed_axis.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_directed_axis.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_editor_stationary.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_editor_stationary.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_forward_grasp.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_forward_grasp.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_grasp_fit.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_grasp_fit.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_joint_attachment.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_joint_attachment.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_joint_window.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_joint_window.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_mask_annotations.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_mask_annotations.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_midgrasp_memory.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_midgrasp_memory.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_mixed_window.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_mixed_window.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_model_guided_masks.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_model_guided_masks.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_model_mask_binding.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_model_mask_binding.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_model_temporal.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_model_temporal.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_monocular_grasp.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_monocular_grasp.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_parallel_candidates.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_parallel_candidates.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_released_support.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_released_support.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_repair_binding.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_repair_binding.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_source_inputs.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_source_inputs.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_stationary_joint.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_stationary_joint.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_stationary_memory.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_stationary_memory.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_stereo_pointcloud.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_stereo_pointcloud.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_stereo_supported_edges.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_stereo_supported_edges.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_target_selection.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_target_selection.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_temporal_mask_repair.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_temporal_mask_repair.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_visual_candidates.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/v7_visual_candidates.py",
+    "owner": "02",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/validate_v7_model_masks.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/validate_v7_model_masks.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/visual_pose_multistart.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/visual_pose_multistart.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/download-packages.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/download-packages.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "b3d1870237bf9b98a96f558cd6882be1f1733a2800bf728d5383ba84610cd9a5"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-calibration.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-calibration.css",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-calibration.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-calibration.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-glove-map-view.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-glove-map-view.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-hand-view.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-hand-view.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-mano-face-joints.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-mano-face-joints.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-touch-contact.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-touch-contact.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-touch-map.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-touch-map.css",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-touch-map.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/hand03-touch-map.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/input-events.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/input-events.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/input-recording.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/input-recording.css",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/input-recording.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/input-recording.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/input-timeline.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/input-timeline.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/interaction-evidence-data.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/interaction-evidence-data.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "b81d5715c7501814d970099042e0ad5b6fedf185f923e47e7e43ebf3664967d9"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/interaction-evidence.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/interaction-evidence.css",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/interaction-evidence.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/interaction-evidence.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-hand-tactile-data.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-hand-tactile-data.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "c69ba79c975b0202c20641fc9f451db1ddd5cffc179a7724d5e1cbfb84fca4dd"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-hand-tactile-layers.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-hand-tactile-layers.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-hand.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-hand.css",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/batch_jobs.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/batch_jobs.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/batch_scheduler.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/batch_scheduler.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/compute_packages.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/compute_packages.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/object_model_node.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/object_model_node.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "30222d927de6e828fe0919a72475241b62acd143402c88fb227ae51c00e4169a"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/pipeline_dependencies.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/pipeline_dependencies.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "68c0eeeaaee24d450e6f6d7a977b7738d6edda27784116ceff8b00a984979104"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/recorded_perception_child.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/recorded_perception_child.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/reuse_precomputed.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/reuse_precomputed.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/service.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/service.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "652769b17b71ab132eb66d471495f3eac3b511b0b6a86217b46d499bcc92c7d5"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/target_controls.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/target_controls.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/touch_map_store.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/touch_map_store.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/workflow_downloads.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/local-service/workflow_downloads.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/media-downloads.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/media-downloads.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/method-frame-data.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/method-frame-data.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/method-video.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/method-video.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/native-scene-workbench.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/native-scene-workbench.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/object-model-node.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/object-model-node.js",
+    "owner": "common",
+    "closure": false,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "84e0e17f6d2740545abd1a062fb2ccd832d29d674be96f561b46f2980058476b"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/object-preview-mesh.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/object-preview-mesh.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/object-preview.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/object-preview.css",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/object-preview.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/object-preview.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/object-priors.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/object-priors.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "a88d91ba2216bd11f95a5e0511cebd03b538def96108e42e81937ab06a1b6db5"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/output-preview.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/output-preview.css",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/output-preview.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/output-preview.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/pipeline-data.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/pipeline-data.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "9c155070410db76cb51c49e08c8e6ea20e83035d179f534c73f8918202f36e9c"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/pipeline-workbench.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/pipeline-workbench.css",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "da5ca943e0036de5373655776b744cc74d7bf985d83b922065d22609f6fd5f92"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/pipeline-workbench.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/pipeline-workbench.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "e570824098697daa24a43cce50788b812af3546bcd2cec2a0b0a898b214c36a4"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/recording-library.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/recording-library.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/review-model.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/review-model.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/review.css",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/review.css",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/review.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/review.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "aabe212fc74ec1e3295462787838f95a9768c82c4bd68662db141bdf07e8bbb6"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/shell.html",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/shell.html",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "2a6f3444e35343d62a3fabcc0a65935964ff4b9aa521ec7fb728ba78e93801ae"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/sidebar-resize.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/sidebar-resize.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/source-player.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/source-player.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/source-videos.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/source-videos.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "698b7489f785395d3aaa179d208dca41a675314e0bf0c6ba27d23b38b52800ff"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/source-workflow-entry.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/source-workflow-entry.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/source30-api-config.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/source30-api-config.js",
+    "owner": "common",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "5587f5c42102fe39d4e7d709fe0d455069877b7ff2f2bd1cda364b256081ee5b"
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/source30-preview.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/source30-preview.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/target-pose-editor.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/target-pose-editor.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/upstream-perception-methods.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/upstream-perception-methods.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-defaults.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-defaults.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/improve.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/improve.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/input.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/input.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/object_model.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/object_model.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/objects.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/objects.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/output.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/output.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/retarget.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/retarget.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/scene.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/scene.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/skeleton.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/skeleton.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/source_physics.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/source_physics.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/tracking.json",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-methods/tracking.json",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-routing.js",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/workflow-routing.js",
+    "owner": "common",
+    "closure": false
+  },
+  {
+    "source": null,
+    "dest": "pipeline.json",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "scripts/check_envs.py",
+    "dest": "scripts/check_envs.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "76862a56896c945b5bbd41e6371b2bb215f567f4bc000ed965dbe565dc9f256f"
+  },
+  {
+    "source": "scripts/check_input_resolution.py",
+    "dest": "scripts/check_input_resolution.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "69d6def8ac459adfa93978db90fb6b618bef4a793febf965762b87658a65bc79"
+  },
+  {
+    "source": null,
+    "dest": "scripts/check_pipeline.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "scripts/cup_measured_markers.py",
+    "dest": "scripts/cup_measured_markers.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/cup_occlusion_corrected_review.py",
+    "dest": "scripts/cup_occlusion_corrected_review.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/cupchain_common.py",
+    "dest": "scripts/cupchain_common.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "2110486c981ff04cce0e697bc42bf658c8ad4dbc6696557b462c7ec90e6493b9"
+  },
+  {
+    "source": "scripts/cupchain_human_grounded_geometry.py",
+    "dest": "scripts/cupchain_human_grounded_geometry.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/data_root.py",
+    "dest": "scripts/data_root.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "996420340ab4f8f8615a328296f24e32cd9e6458348fb382f5c2cfa75ce0e825"
+  },
+  {
+    "source": "scripts/data_root_testing.py",
+    "dest": "scripts/data_root_testing.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/diagnose_station.py",
+    "dest": "scripts/diagnose_station.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "scripts/ego_object_priors.py",
+    "dest": "scripts/ego_object_priors.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/ego_recordings.py",
+    "dest": "scripts/ego_recordings.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/export_aligned_ego_clip.py",
+    "dest": "scripts/export_aligned_ego_clip.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": null,
+    "dest": "scripts/export_from_ego.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "scripts/export_mano_right_surface.py",
+    "dest": "scripts/export_mano_right_surface.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": null,
+    "dest": "scripts/export_recipe.json",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "scripts/five_hand_common.py",
+    "dest": "scripts/five_hand_common.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/gpu_inference_policy.py",
+    "dest": "scripts/gpu_inference_policy.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/hand03_contact.py",
+    "dest": "scripts/hand03_contact.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_contact_hmm.py",
+    "dest": "scripts/hand03_contact_hmm.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_emf_publish.py",
+    "dest": "scripts/hand03_emf_publish.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_glove_inputs.py",
+    "dest": "scripts/hand03_glove_inputs.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_glove_map.py",
+    "dest": "scripts/hand03_glove_map.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_mano_fit.py",
+    "dest": "scripts/hand03_mano_fit.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_mano_pose.py",
+    "dest": "scripts/hand03_mano_pose.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_surface.py",
+    "dest": "scripts/hand03_surface.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_touch.py",
+    "dest": "scripts/hand03_touch.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_touch_atlas.py",
+    "dest": "scripts/hand03_touch_atlas.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/hand03_touch_fast.py",
+    "dest": "scripts/hand03_touch_fast.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/human_retarget_geometry.py",
+    "dest": "scripts/human_retarget_geometry.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/import_paired_recording.py",
+    "dest": "scripts/import_paired_recording.py",
+    "owner": "capture",
+    "closure": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/isaac_artifact_contract.py",
+    "dest": "scripts/isaac_artifact_contract.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/isaac_runtime_contract.py",
+    "dest": "scripts/isaac_runtime_contract.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/isaac_scene_contract.py",
+    "dest": "scripts/isaac_scene_contract.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/make_ego_capture_demo.py",
+    "dest": "scripts/make_ego_capture_demo.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "scripts/migrate_node015.py",
+    "dest": "scripts/migrate_node015.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/physics_method_contract.py",
+    "dest": "scripts/physics_method_contract.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": null,
+    "dest": "scripts/portable_worker.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "scripts/release_tracking_catalog.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "scripts/remote_acceptance.py",
+    "dest": "scripts/remote_acceptance.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "67931d2b97c4671d5738be034688e59db60e20c6e6e0a904a3a6c3f58ba0e2c7"
+  },
+  {
+    "source": "scripts/remote_compute.py",
+    "dest": "scripts/remote_compute.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "95a4742f7bb20f164010157b6eb0e64db03ce2b27a4d024b4131ed461f560ebe"
+  },
+  {
+    "source": "scripts/remote_compute_exec.py",
+    "dest": "scripts/remote_compute_exec.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "7f78945a1264792a620685eb6d59cbc9b900dedd345975027305875db4372934"
+  },
+  {
+    "source": "scripts/remote_reference_local.py",
+    "dest": "scripts/remote_reference_local.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "903301e99b6fe8c849fb06b580d0e75ffda5200bd25bcf719f34549242ce77c3"
+  },
+  {
+    "source": "scripts/remote_release.py",
+    "dest": "scripts/remote_release.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "fe6809fdd9ee794e2678862554ccfc80cfde8bd8e24a440afc593b1a252573cf"
+  },
+  {
+    "source": "scripts/restart_services.py",
+    "dest": "scripts/restart_services.py",
+    "owner": "capture",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "b7d5a4712218921782f7a5bdab7c9ed8635f438923bffbc67488c5050a1a475d"
+  },
+  {
+    "source": "scripts/retarget_continuous_compute.py",
+    "dest": "scripts/retarget_continuous_compute.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_cup_mask_fit.py",
+    "dest": "scripts/retarget_cup_mask_fit.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_cup_video_track.py",
+    "dest": "scripts/retarget_cup_video_track.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_depth_scene.py",
+    "dest": "scripts/retarget_depth_scene.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_fast_cache.py",
+    "dest": "scripts/retarget_fast_cache.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_hand_auto_masks.py",
+    "dest": "scripts/retarget_hand_auto_masks.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_hand_mask_fit.py",
+    "dest": "scripts/retarget_hand_mask_fit.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_hand_palm_continuity.py",
+    "dest": "scripts/retarget_hand_palm_continuity.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_review_camera.py",
+    "dest": "scripts/retarget_review_camera.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_review_events.py",
+    "dest": "scripts/retarget_review_events.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_rigid_session.py",
+    "dest": "scripts/retarget_rigid_session.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_support_continuity.py",
+    "dest": "scripts/retarget_support_continuity.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_temporal_compute.py",
+    "dest": "scripts/retarget_temporal_compute.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/retarget_timeline_compute.py",
+    "dest": "scripts/retarget_timeline_compute.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/run_02_segments.py",
+    "dest": "scripts/run_02_segments.py",
+    "owner": "02",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "440853a5458612de0c2f11278ac58b6abc66388c798bbccc719303904be383bc"
+  },
+  {
+    "source": "scripts/run_source_30hz.py",
+    "dest": "scripts/run_source_30hz.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "4f4d97b08edc0732cff9f1e38f9425d4e0c3dfdafd06249e36cf74931d233feb"
+  },
+  {
+    "source": "scripts/runtime_env.py",
+    "dest": "scripts/runtime_env.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/serve_ego_capture.py",
+    "dest": "scripts/serve_ego_capture.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "scripts/serve_ego_qr_clock.py",
+    "dest": "scripts/serve_ego_qr_clock.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "scripts/serve_project_reviews.py",
+    "dest": "scripts/serve_project_reviews.py",
+    "owner": "capture",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "3e4d4f0c1236f9ee99ddeeff13388c7d2391f80c131355c65d7a71a5640983c5"
+  },
+  {
+    "source": "scripts/source30_api_service.py",
+    "dest": "scripts/source30_api_service.py",
+    "owner": "capture",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "3efc5a99974455faef427e063a55da2a4f100b804dee17f9fb9d4e8bcc4d435b"
+  },
+  {
+    "source": "scripts/source_input_components.py",
+    "dest": "scripts/source_input_components.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/verify_hardware_recording.py",
+    "dest": "scripts/verify_hardware_recording.py",
+    "owner": "capture",
+    "closure": true
+  },
+  {
+    "source": "scripts/whitecup_alignment_package.py",
+    "dest": "scripts/whitecup_alignment_package.py",
+    "owner": "common",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "389099cdec187295ab0d81c51b76e8caf2eb1fbb828fa3dfc22209d99bcc5565"
+  },
+  {
+    "source": "scripts/whitecup_camera_registration.py",
+    "dest": "scripts/whitecup_camera_registration.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/whitecup_emf_hand.py",
+    "dest": "scripts/whitecup_emf_hand.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/whitecup_pad_alignment.py",
+    "dest": "scripts/whitecup_pad_alignment.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/workflow_02_seg.py",
+    "dest": "scripts/workflow_02_seg.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "d74a7e5463f2fe0325058a3731d193a89d23a390b5293e78d5f7661b8ba03b87"
+  },
+  {
+    "source": "scripts/workflow_03_seg.py",
+    "dest": "scripts/workflow_03_seg.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "cf4b9c07e7daedf8ab10d813b7da7bd0c1626a0ab2dcb76ec55c9e0c71309305"
+  },
+  {
+    "source": "scripts/workflow_alignment.py",
+    "dest": "scripts/workflow_alignment.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/workflow_capture_inputs.py",
+    "dest": "scripts/workflow_capture_inputs.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "9100f888909d10c0e86167b8d10a633f0ffd3916ab6575ed4193320c97e2c841"
+  },
+  {
+    "source": "scripts/workflow_delivery.py",
+    "dest": "scripts/workflow_delivery.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "79847106d25ec21cf044aa707413974dfae8bb0e9d1e9e66185fce5668cbafcc"
+  },
+  {
+    "source": "scripts/workflow_frame_cache.py",
+    "dest": "scripts/workflow_frame_cache.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/workflow_freshness.py",
+    "dest": "scripts/workflow_freshness.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": null,
+    "dest": "scripts/workflow_hand_ik.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "scripts/workflow_input_details.py",
+    "dest": "scripts/workflow_input_details.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/workflow_method_registry.py",
+    "dest": "scripts/workflow_method_registry.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "76b98b9ce4ee69fe24a9f196afadb827ba84da4c75b6b1f03700242f367e7c27"
+  },
+  {
+    "source": "scripts/workflow_qc_summary.py",
+    "dest": "scripts/workflow_qc_summary.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/workflow_recorded_perception.py",
+    "dest": "scripts/workflow_recorded_perception.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "5732fc29b1c60da20be462bf082ce219a815f49f610cde3b5aee75c7734c5861"
+  },
+  {
+    "source": "scripts/workflow_segment_view.py",
+    "dest": "scripts/workflow_segment_view.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/workflow_segments.py",
+    "dest": "scripts/workflow_segments.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": true,
+    "sourceSha256": "d309893ce250cb0a505305275ea0ce072d94ca8448730b9427f96f76710e3f00"
+  },
+  {
+    "source": "scripts/workflow_spatial_delivery.py",
+    "dest": "scripts/workflow_spatial_delivery.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/workflow_spatial_reference.py",
+    "dest": "scripts/workflow_spatial_reference.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "scripts/workflow_touchscale.py",
+    "dest": "scripts/workflow_touchscale.py",
+    "owner": "common",
+    "closure": true,
+    "optional": false,
+    "overlay": false
+  },
+  {
+    "source": "start-macos.command",
+    "dest": "start-macos.command",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": null,
+    "dest": "tests/test_node_exports.py",
+    "owner": "common",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "third_party/ego-iphone-qr-sync/SOURCE.txt",
+    "dest": "third_party/ego-iphone-qr-sync/SOURCE.txt",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "third_party/ego-iphone-qr-sync/pycalib-APACHE-2.0.txt",
+    "dest": "third_party/ego-iphone-qr-sync/pycalib-APACHE-2.0.txt",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "third_party/ego-iphone-qr-sync/qrcode.js",
+    "dest": "third_party/ego-iphone-qr-sync/qrcode.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture-workflow/index.html",
+    "dest": "web/ego-workbench/capture-workflow/index.html",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture-workflow/workflow.css",
+    "dest": "web/ego-workbench/capture-workflow/workflow.css",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture-workflow/workflow.js",
+    "dest": "web/ego-workbench/capture-workflow/workflow.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/app.js",
+    "dest": "web/ego-workbench/capture/app.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/contact-calibration.js",
+    "dest": "web/ego-workbench/capture/contact-calibration.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/exo-setup.js",
+    "dest": "web/ego-workbench/capture/exo-setup.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/guided-capture.js",
+    "dest": "web/ego-workbench/capture/guided-capture.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/head-stereo.js",
+    "dest": "web/ego-workbench/capture/head-stereo.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/index.html",
+    "dest": "web/ego-workbench/capture/index.html",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true,
+    "sourceSha256": "a33e24a6e9d5ceead829f7f51ca5df365d97c8903a6a1e2be553d62c3d0caa06"
+  },
+  {
+    "source": "web/ego-workbench/capture/paired-folder.js",
+    "dest": "web/ego-workbench/capture/paired-folder.js",
+    "owner": "capture",
+    "closure": false,
+    "overlay": false
+  },
+  {
+    "source": "web/ego-workbench/capture/phone-page.js",
+    "dest": "web/ego-workbench/capture/phone-page.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/qr-timecode.html",
+    "dest": "web/ego-workbench/capture/qr-timecode.html",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/qr-timecode.js",
+    "dest": "web/ego-workbench/capture/qr-timecode.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/recorded-hand-view.js",
+    "dest": "web/ego-workbench/capture/recorded-hand-view.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/recording-world.js",
+    "dest": "web/ego-workbench/capture/recording-world.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/recording-wrist.js",
+    "dest": "web/ego-workbench/capture/recording-wrist.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/review_event_view.js",
+    "dest": "web/ego-workbench/capture/review_event_view.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/station-paths.js",
+    "dest": "web/ego-workbench/capture/station-paths.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/style.css",
+    "dest": "web/ego-workbench/capture/style.css",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/touch-layout.js",
+    "dest": "web/ego-workbench/capture/touch-layout.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/visuotactile-clock.js",
+    "dest": "web/ego-workbench/capture/visuotactile-clock.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/world-display.js",
+    "dest": "web/ego-workbench/capture/world-display.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/world.html",
+    "dest": "web/ego-workbench/capture/world.html",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "web/ego-workbench/capture/world.js",
+    "dest": "web/ego-workbench/capture/world.js",
+    "owner": "capture",
+    "closure": false
+  },
+  {
+    "source": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_instances.py",
+    "dest": "outputs/toporetarget-human-pilot-20261026/viewer/compute/s015_instances.py",
+    "owner": "15",
+    "closure": true,
+    "overlay": true,
+    "sourceSha256": "8bebc0586b0c9b2bc1fbcf575f4fe53f77c515b35f0a0dbc5c265dd5c8a7cb98"
+  },
+  {
+    "source": "code/ego_hand/__init__.py",
+    "dest": "code/ego_hand/__init__.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/ego_hand/clock.py",
+    "dest": "code/ego_hand/clock.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/ego_hand/glove_surface_weights.py",
+    "dest": "code/ego_hand/glove_surface_weights.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/ego_hand/glove_touch_maps.py",
+    "dest": "code/ego_hand/glove_touch_maps.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/ego_hand/hand_mesh.py",
+    "dest": "code/ego_hand/hand_mesh.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/ego_hand/hand_mirror.py",
+    "dest": "code/ego_hand/hand_mirror.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/ego_hand/head_stereo_profiles.py",
+    "dest": "code/ego_hand/head_stereo_profiles.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/ego_hand/kinematics.py",
+    "dest": "code/ego_hand/kinematics.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "code/ego_hand/wrist_profiles.py",
+    "dest": "code/ego_hand/wrist_profiles.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": null,
+    "dest": "envs/ego-capture.yml",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "scripts/smoke_capture_only.py",
+    "owner": "capture",
+    "closure": true,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "envs/ego-capture/conda-linux-64.txt",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "envs/ego-capture/conda-win-64.txt",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": null,
+    "dest": "envs/ego-capture/requirements.txt",
+    "owner": "capture",
+    "closure": false,
+    "overlay": true
+  },
+  {
+    "source": "scripts/workflow_delivery_contract.py",
+    "dest": "scripts/workflow_delivery_contract.py",
+    "owner": "01",
+    "closure": true
+  },
+  {
+    "source": "scripts/workflow_delivery_freshness.py",
+    "dest": "scripts/workflow_delivery_freshness.py",
+    "owner": "01",
+    "closure": true
+  },
+  {
+    "source": "scripts/workflow_perception_contract.py",
+    "dest": "scripts/workflow_perception_contract.py",
+    "owner": "common",
+    "closure": true
+  },
+  {
+    "source": "scripts/workflow_03_delivery_job.py",
+    "dest": "scripts/workflow_03_delivery_job.py",
+    "owner": "03",
+    "closure": true
+  },
+  {
+    "source": "scripts/hand03_glove_map_read.py",
+    "dest": "scripts/hand03_glove_map_read.py",
+    "owner": "03",
+    "closure": true
+  }
+]

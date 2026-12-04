@@ -1,5 +1,8 @@
 """Prepare and package the actual QC evidence for a registered capture interval."""
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[1] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[1] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 from bisect import bisect_right
 from base64 import b64encode
@@ -15,10 +18,12 @@ import os
 import sys
 
 from workflow_segments import ROOT, fingerprint, read
+from workflow_perception_contract import publish_json
 
 if str(ROOT / 'code') not in sys.path:
     sys.path.insert(0, str(ROOT / 'code'))
 
+from ego_hand.clock import TACTILE_KEYS, TACTILE_MAX_AGE_S, tactile_window
 from ego_capture.contact_calibration import (
     map_touch_time, move_between_camera_axes, raw_touch_time, review_camera_axes, visual_time,
 )
@@ -42,36 +47,6 @@ def rows(path):
 
 
 # Maximum age of a host-received frame for display and indexing, not a sync tolerance.
-TACTILE_MAX_AGE_S = .1
-TACTILE_KEYS = ('time_s', 'raw_values', 'score', 'byte_offsets', 'channel_labels', 'channel_map_source')
-
-
-def tactile_window(path, start, end, *, include_arrays=False, timing=None):
-    import numpy as np
-
-    with np.load(path, allow_pickle=False) as source:
-        clocks = np.asarray(source['time_s'], dtype=float)
-        if (clocks.ndim != 1 or not np.isfinite(clocks).all() or (np.diff(clocks) < 0).any()
-                or source['score'].shape != clocks.shape or len(source['raw_values']) != len(clocks)):
-            raise ValueError('Invalid recorded glove clock or sample count')
-        active = (timing or {}).get('status') == 'applied'
-        corrected = map_touch_time(clocks, timing) if active else clocks
-        first, stop = (int(np.searchsorted(corrected, t, side='left')) for t in (start, end))
-        if active:
-            lo, hi = map(int, np.searchsorted(clocks, timing['taskRangeS'], side='left'))
-            first = min(hi, max(lo, first))
-            stop = min(hi, max(first, stop))
-        if not include_arrays:
-            return first, corrected[first:stop]
-        arrays = {key: source[key] for key in TACTILE_KEYS if key in source}
-        for key in ('raw_values', 'score'):
-            arrays[key] = arrays[key][first:stop]
-        arrays['time_s'] = corrected[first:stop]
-        if active:
-            arrays['raw_time_s'] = clocks[first:stop]
-        return first, arrays
-
-
 @lru_cache(maxsize=2)
 def _preview_counts(path, size, mtime_ns):
     import numpy as np
@@ -178,7 +153,7 @@ def exo_world_poses(session, world, bindings):
         if world['inputs']['mode'] != 'board' or not camera.get('calibration'):
             continue
         path = (session / camera['calibration']).resolve()
-        if not path.is_relative_to(session.resolve()) or not path.is_file():
+        if not _data_root.within(path, session.resolve()) or not path.is_file():
             continue
         checksum = digest(path)
         if checksum != camera.get('calibration_sha256'):
@@ -195,7 +170,7 @@ def exo_world_poses(session, world, bindings):
         result.update(status='available', cameraFromWorld=dict(
             rotation=rotation, translationM=extrinsics['t_camera_from_table_m'],
             source='exo_fixed_board_calibration'))
-        bindings[path.relative_to(session.resolve()).as_posix()] = checksum
+        bindings[_data_root.rel(path, session.resolve()).as_posix()] = checksum
     return cameras
 
 
@@ -236,7 +211,7 @@ def attach_world(segment, frames, bindings):
                         if transform:
                             frame.setdefault(target,{})[side] = (pts @ np.asarray(transform['rotation']).T
                                                                  + transform['translationM']).tolist()
-    bindings[path.relative_to(segment.session).as_posix()]=digest(path)
+    bindings[_data_root.rel(path, segment.session).as_posix()]=digest(path)
     return dict(worldId=world['worldId'],mode=identity['mode'],units=world['units'],
                 exo=exo_world_poses(segment.session,world,bindings),
                 convention=world['convention'],status='camera_only' if identity['mode']=='camera' else
@@ -246,14 +221,14 @@ def attach_world(segment, frames, bindings):
 def legacy_world_interval(segment, viewer):
     """Expose the archived static-map geometry with its original wrist calibration."""
     from ego_capture.world_frame import pose, world_from_wrist
-    folder=viewer/'computed'/segment.key
+    folder=_data_root.data_dir(viewer)/'computed'/segment.key
     index=read(folder/'manifest-30hz.json')
     base=(viewer.parent/index['sharedBaseManifestUrl']).resolve(strict=True)
-    if (not base.is_relative_to(folder.resolve()) or index['clip']!=segment.key or
+    if (not _data_root.within(base, folder.resolve()) or index['clip']!=segment.key or
             digest(base)!=index['sharedBaseManifestSha256']):
         raise ValueError('历史场景参考与当前片段不一致')
     source=read(base)
-    inputs={Path(e['path']).resolve():e['sha256'] for e in source['source_bindings']}
+    inputs={_data_root.resolve(e['path']).resolve():e['sha256'] for e in source['source_bindings']}
     def bound(path):
         path=Path(path).resolve()
         if inputs.get(path)!=digest(path):
@@ -293,7 +268,7 @@ def archive_world_evidence(session):
     catalog=registry.catalog()
     if catalog.get('primary_session')!=session.name:
         return None
-    archive=ROOT/'data/ego/raw/sessions'/session.name
+    archive=_data_root.data_workspace()/'data/ego/raw/sessions'/session.name
     meta=read(session/'metadata.json')
     original=read(archive/'metadata.json')
     if any(meta.get(k) is None or meta[k]!=original.get(k) for k in ('session_id','start_host_ns','start_mono_ns','raw_bytes')):
@@ -307,7 +282,7 @@ def archive_world_evidence(session):
         if row.get('session_id')!=session.name or row.get('deleted') or row.get('recorded_status')!='recorded':
             continue
         segment=registry.row(session.name,row,legacy=True)
-        if not (VIEWER/'computed'/segment.key/'manifest-30hz.json').is_file():
+        if not (_data_root.viewer_data()/'computed'/segment.key/'manifest-30hz.json').is_file():
             continue
         data=legacy_world_interval(segment,VIEWER)
         reference=data['worldFrame']['worldId']
@@ -325,9 +300,8 @@ def archive_world_evidence(session):
 def prepared_interval(segment):
     if segment.legacy:
         from workflow_segments import VIEWER
-        config=read(ROOT/'code/ego_capture/capture_config.json')
-        station=ROOT/config['output_root']/'sessions'/segment.recording_id
-        for path in (station/'derived/world-frame.json',ROOT/'data/ego/derived'/segment.recording_id/'world-frame.json'):
+        station=_data_root.root()/'sessions'/segment.recording_id
+        for path in (station/'derived/world-frame.json',_data_root.data_workspace()/'data/ego/derived'/segment.recording_id/'world-frame.json'):
             if path.is_file():
                 world=read(path)
                 identity=world['inputs']
@@ -340,17 +314,17 @@ def prepared_interval(segment):
                             endS=segment.row['end_s'],frames=frames,worldFrame=dict(worldId=world['worldId'],mode=identity['mode'],
                             manifestSha256=digest(path),units='m',convention=world['convention'],
                             status='available' if any(f['cameraFromWorld'] for f in frames) else 'unknown'))
-        if (VIEWER/'computed'/segment.key/'manifest-30hz.json').is_file():
+        if (_data_root.viewer_data()/'computed'/segment.key/'manifest-30hz.json').is_file():
             return legacy_world_interval(segment, VIEWER)
         catalog=read(VIEWER/'clip-catalog.json')
         peers=[r for r in catalog['clips'] if r.get('session_id')==segment.recording_id]
         for peer in peers:
-            pointer=VIEWER/'computed'/peer['id']/'manifest-30hz.json'
+            pointer=_data_root.viewer_data()/'computed'/peer['id']/'manifest-30hz.json'
             if not pointer.is_file():
                 continue
             peer_index=read(pointer)
-            source=(VIEWER.parent/peer_index['sharedBaseManifestUrl']).resolve(strict=True)
-            if not source.is_relative_to(pointer.parent.resolve()) or digest(source)!=peer_index['sharedBaseManifestSha256']:
+            source=(_data_root.join(VIEWER.parent, peer_index['sharedBaseManifestUrl'])).resolve(strict=True)
+            if not _data_root.within(source, pointer.parent.resolve()) or digest(source)!=peer_index['sharedBaseManifestSha256']:
                 raise ValueError('同一录制的世界参考来源不一致')
             reference=next((Path(v) for v in read(source)['rawPreparation']['sources'] if Path(v).name=='reference-stereo.npz'),None)
             if reference is not None:
@@ -360,7 +334,7 @@ def prepared_interval(segment):
                             worldId=segment.recording_id+':static-map:'+digest(reference)))
         # Older recordings without archived scene estimates get one recording-wide stereo anchor.
         from ego_capture.world_frame import build
-        path=ROOT/'data/ego/derived'/segment.recording_id/'world-frame.json'
+        path=_data_root.data_workspace()/'data/ego/derived'/segment.recording_id/'world-frame.json'
         world=build(segment.session,destination=path)
         frames=[r for r in world['frames'] if segment.row['start_s']<=r['time_s']<segment.row['end_s']]
         return dict(schema='ego-legacy-recorded-interval-v1',**segment.identity(),startS=segment.row['start_s'],
@@ -439,7 +413,7 @@ def capture_inputs(segment, *, project=ROOT, full_rate=None):
         for name in (() if full else ('image', 'image1')):
             parent=preview_root
             path=(parent/pair[name]).resolve()
-            if path.is_relative_to(parent) and not path.is_file():
+            if _data_root.within(path, parent) and not path.is_file():
                 if not fallback_checked:
                     from ego_capture.world_frame import preview_archive
                     fallback_root=preview_archive(session,dict(calibrationSha256=digest(session/'calibration.json'),
@@ -448,9 +422,9 @@ def capture_inputs(segment, *, project=ROOT, full_rate=None):
                 if fallback_root:
                     parent=fallback_root.resolve()
                     path=(parent/pair[name]).resolve(strict=True)
-            if not path.is_relative_to(parent) or not path.is_file():
+            if not _data_root.within(path, parent) or not path.is_file():
                 raise ValueError('Stereo preview belongs to another recording')
-            cameras.append(path.relative_to(project).as_posix())
+            cameras.append(_data_root.rel(path, project).as_posix())
         aligned = visual_time(pair, origin, left_clock)
         sdk_by_hand={}
         for side, times in clocks.items():
@@ -477,7 +451,7 @@ def capture_inputs(segment, *, project=ROOT, full_rate=None):
         dependencies.append(sdk)
     if clock_path:
         dependencies.append(clock_path)
-    bindings = {p.relative_to(session).as_posix(): digest(p) for p in dependencies}
+    bindings = {_data_root.rel(p, session).as_posix(): digest(p) for p in dependencies}
     if model_revision:
         model = time_model_now(session, meta)
         if model['sha256'] != model_revision:
@@ -486,7 +460,7 @@ def capture_inputs(segment, *, project=ROOT, full_rate=None):
         for name, row in model['inputs'].items():
             path = None if name == 'station' else session / row['file']       # the station file is outside the session
             if path is not None and path.is_file() and row.get('sha256'):
-                bindings[path.relative_to(session).as_posix()] = row['sha256']
+                bindings[_data_root.rel(path, session).as_posix()] = row['sha256']
     return dict(schema='ego-capture-interval-inputs-v1', **segment.identity(),
                 startS=start, endS=end, frameSource='full_rate_packets' if full else 'preview_pairs',
                 recordingMetadata=dict(objectId=meta.get('object_id'),
@@ -494,7 +468,7 @@ def capture_inputs(segment, *, project=ROOT, full_rate=None):
                 physicalExposureSyncQualified=False,
                 alignment=dict(stereoPairingClock='camera_device_ns', cameraAnchor='cam0_qr_clock' if left_clock else 'cam0_host_receipt',
                                tactileAssociation='latest_in_interval_not_after_cam0', tactileMaxAgeMs=TACTILE_MAX_AGE_S*1000,
-                               tactileFile=tactile.relative_to(session).as_posix(),
+                               tactileFile=_data_root.rel(tactile, session).as_posix(),
                                tactileClock=timing, tactileWindowS=[tactile_start, tactile_end],
                                tactileWindowFirstSourceIndex=tactile_first, tactileSamples=len(tactile_times),
                                tactileMatchedCameraFrames=sum(frame['tactile'] is not None for frame in frames),
@@ -633,16 +607,3 @@ def configuration_receipt(segment, selection, method):
         fields['targetScene'] = {k: selection.get(k) for k in ('robot','sceneSet','scene','seed','environment','engine')}
     fields['configurationSha256'] = fingerprint(fields)
     return fields
-
-
-def publish_json(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, suffix='.tmp', delete=False, mode='w', encoding='utf-8') as stream:
-        temp = Path(stream.name)
-        json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
-    try:
-        os.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
-

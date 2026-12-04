@@ -1,0 +1,9 @@
+{
+  "node": "retarget",
+  "inputs": ["sourceMotion", "objectTrack", "handPose"],
+  "outputs": ["targetMotion"],
+  "methods": {
+    "robot_topo": {"label": "Topo／功能重定向", "channel": "published", "mode": "compute", "inputs": ["sourceMotion"], "outputs": ["targetMotion"]},
+    "robot_direction": {"label": "方向法重定向", "channel": "testing", "mode": "compute", "inputs": ["handPose"], "outputs": ["targetMotion"]}
+  }
+}

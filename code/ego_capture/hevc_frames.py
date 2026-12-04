@@ -4,14 +4,21 @@ The packet index (data/ego/derived/<id>/source-index/camera-packets.jsonl) lists
 exposure. Pairs keep the left exposure and the nearest right exposure by device clock; a right
 exposure further than 5 ms away is not used as a stereo partner. Nothing is interpolated.
 """
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 from bisect import bisect_left
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import csv
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from shutil import disk_usage
+from threading import Lock, local
 
 import cv2
 import numpy as np
@@ -25,7 +32,7 @@ def packet_index(session, project=None):
     if local.is_file():
         return local
     project = Path(project) if project else Path(__file__).resolve().parents[2]
-    path = project / 'data/ego/derived' / Path(session).name / 'source-index/camera-packets.jsonl'
+    path = _data_root.data_dir(project) / 'data/ego/derived' / Path(session).name / 'source-index/camera-packets.jsonl'
     return path if path.is_file() else None
 
 
@@ -91,7 +98,7 @@ def stereo_pairs(index, keep=None):
     return pairs, (left, right)
 
 
-def decode_pairs(session, pairs, packets, lead_s=2.5, *, native=False):
+def decode_pairs(session, pairs, packets, lead_s=2.5, *, native=False, check=lambda: None):
     """Yield (pair, left, right_or_None) in pair order, decoding each eye's HEVC stream once.
 
     Default: 960x540 grayscale (the world-frame pixel grid). native=True: the recorded resolution in BGR."""
@@ -140,6 +147,7 @@ def decode_pairs(session, pairs, packets, lead_s=2.5, *, native=False):
     with (session / 'camera.bin').open('rb') as raw, \
             (session / 'camera-reads.csv').open(encoding='utf-8-sig', newline='') as log:
         for record in csv.DictReader(log):
+            check()
             offset = int(record['offset'])
             length = int(record['length'])
             if offset + length <= begin:
@@ -177,9 +185,10 @@ def decode_pairs(session, pairs, packets, lead_s=2.5, *, native=False):
 
 
 class RecordingFrames:
-    """Temporary, lossless frames shared by replay preparation and whole-recording QC."""
+    """Temporary native grayscale shared by replay, world reconstruction, and QR rescans."""
 
     MAX_BYTES = 12 * 1024**3
+    PACK_WORKERS = 2
 
     def __init__(self, session, minimum_free_bytes, *, enabled=True):
         self.derived = Path(session) / 'derived'
@@ -188,6 +197,10 @@ class RecordingFrames:
         self.temp = self.stream = None
         self.offsets = [{}, {}]
         self.packets = []
+        self.pool = None
+        self.pending = deque()
+        self.codecs = local()
+        self.read_lock = Lock()
 
     def __enter__(self):
         return self
@@ -196,9 +209,14 @@ class RecordingFrames:
         self.close()
 
     def close(self):
-        if self.stream is not None:
-            self.stream.close()
-            self.stream = None
+        if self.pool is not None:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+            self.pool = None
+        self.pending.clear()
+        with self.read_lock:
+            if self.stream is not None:
+                self.stream.close()
+                self.stream = None
         if self.temp is not None:
             self.temp.cleanup()
             self.temp = None
@@ -211,6 +229,48 @@ class RecordingFrames:
                                  time_s=(message.host_mono_ns - origin) / 1e9,
                                  raw_begin=message.begin_offset, raw_end=message.end_offset))
 
+    def _encode(self, gray):
+        import av
+
+        shape = gray.shape
+        if not hasattr(self.codecs, 'encoders'):
+            self.codecs.encoders = {}
+        encoders = self.codecs.encoders
+        try:
+            if shape not in encoders:
+                height, width = shape
+                codec = av.CodecContext.create('ffvhuff', 'w')
+                codec.width, codec.height, codec.pix_fmt = width, height, 'gray'
+                codec.time_base, codec.thread_count = Fraction(1, 30), 1
+                codec.options = {'pred': 'plane'}
+                codec.open()
+                encoders[shape] = codec
+            codec = encoders[shape]
+            if codec is not None:
+                packets = codec.encode(av.VideoFrame.from_ndarray(gray, format='gray'))
+                # Each packet is independently decodable with the same size and header.
+                if len(packets) == 1 and packets[0].size < gray.nbytes and codec.extradata:
+                    return memoryview(packets[0]), codec.extradata
+        except (ValueError, av.error.FFmpegError):
+            encoders[shape] = None
+        return memoryview(gray).cast('B'), None
+
+    def _write(self, eye, stamp, shape, data, header):
+        offset = self.stream.tell()
+        if offset + data.nbytes > self.limit:
+            self.close()
+            return
+        try:
+            self.stream.write(data)
+        except OSError:
+            self.close()
+            return
+        self.offsets[eye][int(stamp)] = (offset, *shape, data.nbytes, header)
+
+    def _flush_next(self):
+        eye, stamp, shape, future = self.pending.popleft()
+        self._write(eye, stamp, shape, *future.result())
+
     def add_frame(self, eye, stamp, bgr):
         if not self.enabled:
             return
@@ -222,26 +282,26 @@ class RecordingFrames:
             except OSError:
                 self.close()
                 return
-        offset = self.stream.tell()
-        height, width = bgr.shape[:2]
-        if offset + width * height > self.limit:
-            self.close()
-            return
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        try:
-            self.stream.write(memoryview(gray))
-        except OSError:
-            self.close()
+        # Leave room to losslessly compress the tail instead of discarding the whole cache.
+        if self.pool is None and self.stream.tell() + gray.nbytes <= self.limit // 2:
+            self._write(eye, stamp, gray.shape, memoryview(gray).cast('B'), None)
             return
-        self.offsets[eye][int(stamp)] = (offset, height, width)
+        if self.pool is None:
+            self.pool = ThreadPoolExecutor(max_workers=self.PACK_WORKERS, thread_name_prefix='ego-gray-pack')
+        self.pending.append((eye, stamp, gray.shape, self.pool.submit(self._encode, gray)))
+        if len(self.pending) >= 2 * self.PACK_WORKERS:
+            self._flush_next()
 
     def finish(self):
+        while self.pending:
+            self._flush_next()
         if not self.available:
             return
         self.stream.flush()
         dest = self.derived / 'camera-packets.jsonl'
         with NamedTemporaryFile(dir=self.derived, mode='w', encoding='utf-8', delete=False) as output:
-            pending=Path(output.name)
+            pending = Path(output.name)
             try:
                 for packet in self.packets:
                     output.write(json.dumps(packet, separators=(',', ':')) + '\n')
@@ -256,22 +316,46 @@ class RecordingFrames:
     def available(self):
         return self.stream is not None and all(self.offsets)
 
+    def covers(self, pairs):
+        """Whether the archive has all requested exposures, including both sides of each pair."""
+        left, right = self.offsets
+        return self.available and all(
+            pair['device_ns'] in left and
+            (not pair['right_device_ns'] or pair['right_device_ns'] in right)
+            for pair in pairs)
+
     def pairs(self, pairs):
         used_right = set()
         for pair in pairs:
             right_ns = pair['right_device_ns']
-            right = None if not right_ns or right_ns in used_right else self.read(1, right_ns)
-            if right is not None:
+            right_frame = None if not right_ns or right_ns in used_right else self.read(1, right_ns)
+            if right_frame is not None:
                 used_right.add(right_ns)
-            yield pair, self.read(0, pair['device_ns']), right
+            yield pair, self.read(0, pair['device_ns']), right_frame
 
     def read(self, eye, stamp):
         frame = self.offsets[eye].get(stamp)
         if frame is None:
             return None
-        offset, height, width = frame
-        self.stream.seek(offset)
-        return np.frombuffer(self.stream.read(height * width), np.uint8).reshape(height, width)
+        offset, height, width, size, header = frame
+        with self.read_lock:
+            if self.stream is None:
+                return None
+            self.stream.seek(offset)
+            data = self.stream.read(size)
+        if header is None:
+            return np.frombuffer(data, np.uint8).reshape(height, width)
+        import av
+
+        if not hasattr(self.codecs, 'decoders'):
+            self.codecs.decoders = {}
+        decoders = self.codecs.decoders
+        key = height, width, header
+        if key not in decoders:
+            codec = av.CodecContext.create('ffvhuff', 'r')
+            codec.width, codec.height, codec.extradata, codec.thread_count = width, height, header, 1
+            decoders[key] = codec
+        return decoders[key].decode(av.Packet(data))[0].to_ndarray()
 
 
 def as_gray(image):

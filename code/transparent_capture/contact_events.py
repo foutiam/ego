@@ -30,6 +30,9 @@ The output is a sparse event stream: one `on` event per (cell, contact episode) 
 `off` event when it ends, not one event per frame.
 """
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import argparse
 import json
@@ -42,8 +45,8 @@ import numpy as np
 from .glove_stream import FINGER_NAMES, PRESSURE_UNITS, UNKNOWN, pressure_series
 
 PROJECT = Path(__file__).resolve().parents[2]
-DEFAULT_SESSION_ROOT = PROJECT / 'outputs/capture-station/sessions'
-DEFAULT_OUTPUT_ROOT = PROJECT / 'outputs/capture-station/reports'
+DEFAULT_SESSION_ROOT = _data_root.data_workspace() / 'outputs/capture-station/sessions'
+DEFAULT_OUTPUT_ROOT = _data_root.data_workspace() / 'outputs/capture-station/reports'
 
 # Declared before any number is read. See the module docstring.
 DECLARED_PARAMETERS = {

@@ -9,7 +9,7 @@ from threading import Lock
 
 FOLDERS = ('output_root', 'import_root', 'export_root', 'exo_video_root', 'exo_profile_root')
 FILE_TYPES = {
-    'exo_video_files': ('.mp4', '.mov', '.m4v'),
+    'exo_video_files': ('.mp4', '.mov', '.m4v', '.webm'),
     'exo_profile_files': ('.json',),
     'qnbot_runtime_python': ('.exe',),
     'replay_source': ('.bin',),

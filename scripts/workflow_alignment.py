@@ -1,5 +1,8 @@
 """Recording-wide spatial delivery and compatibility with historical segment alignment."""
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[1] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[1] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import functools
 import hashlib
@@ -152,7 +155,8 @@ def build_recording_reference(session, destination, progress, *, decoded_frames=
         return compute('camera_observations', mode='camera')
 
 
-def prepare_recording_world(session, progress, *, segments=None, decoded_frames=None, summary_key=None):
+def prepare_recording_world(session, progress, *, segments=None, decoded_frames=None, summary_key=None,
+                            before_deliveries=lambda: None):
     """Publish camera observations and select one fixed reference when the evidence supports it."""
     from workflow_spatial_reference import RECORD, publish, select_reference
 
@@ -186,8 +190,9 @@ def prepare_recording_world(session, progress, *, segments=None, decoded_frames=
 
     from workflow_delivery import write_delivery
 
-    written, stale, whole = [], [], None
     delivered = time.perf_counter()
+    exo = before_deliveries()
+    written, retimed, stale, whole = [], [], [], None
     registered = registry.registry / session.name / 'segments.json'
     for segment in (registry.items() if registered.is_file() else []):
         if segment.session != session or segment.legacy:
@@ -199,15 +204,19 @@ def prepare_recording_world(session, progress, *, segments=None, decoded_frames=
             # profile, square, calibration, world id, or the slice's poses) is re-aligned and rewritten below;
             # an unchanged one keeps its native geometry byte for byte.
             whole = whole or read(path)   # the published recording world, as align_segments slices it
-            if delivery_stale(segment, whole, read(native)):
+            m = read(native)
+            if delivery_stale(segment, whole, m, include_time=False):
                 if whole.get('inputs', {}).get('mode') == 'camera':
                     write_delivery(segment.key,viewer=registry.viewer,segments=registry,project=registry.project)
                     written.append(segment.key)
                 else:
                     stale.append(segment.key)
                 continue
+            if exo in ('built', 'remapped') or _time_model_stale(segment, m):
+                write_delivery(segment.key, viewer=registry.viewer, segments=registry, project=registry.project)
+                retimed.append(segment.key)
+                continue
             from workflow_spatial_delivery import write_spatial
-            m = read(native)
             w = m.get('worldFrame') or {}
             if w.get('worldId') == native_id and w.get('calibrationSha256') == ref['calibrationSha256']:
                 write_spatial(m,dest,session)
@@ -224,7 +233,10 @@ def prepare_recording_world(session, progress, *, segments=None, decoded_frames=
         progress(f'{len(stale)} 段交付的世界系输入已变化，重写交付与显示缓存')
         align_segments(session.name, stale, segments=registry, progress=progress, viewer=registry.viewer,
                        stereo_quality=True)
-    timing.update(deliveriesS=round(time.perf_counter() - delivered, 2), newSegments=written, rewrittenSegments=stale)
+    timing.update(deliveriesS=round(time.perf_counter() - delivered, 2), newSegments=written,
+                  rewrittenSegments=stale, retimedSegments=retimed)
+    if exo:
+        result['exoObservations'] = exo
     return result
 
 
@@ -264,7 +276,7 @@ def refresh_qc_summaries(session, *, segments=None, keys=None):
     return result
 
 
-def delivery_stale(segment, world, manifest):
+def delivery_stale(segment, world, manifest, *, include_time=True):
     """True when a published segment delivery no longer matches the recording world just rebuilt: the world id,
     the slice's world inputs (IDENTITY_KEYS: calibration, head-stereo profile, square, anchor, ...), its poses, the
     delivery's pointer to the slice file, or the board height above the table (boardAboveTableM)."""
@@ -279,7 +291,7 @@ def delivery_stale(segment, world, manifest):
         world_sha = w.get('sha256')
         return ((bool(world.get('worldId')) or bool(world_sha))
                 and (not world_sha or Path(w.get('path') or '').name != RECORDING_WORLD or world_sha != digest(recorded))
-                or board_changed or _time_model_stale(segment, manifest))
+                or board_changed or (include_time and _time_model_stale(segment, manifest)))
     old = read(path)
     identity = {k: world['inputs'][k] for k in IDENTITY_KEYS if k in world['inputs']}
     start, end = segment.row['start_s'], segment.row['end_s']
@@ -289,7 +301,7 @@ def delivery_stale(segment, world, manifest):
     return (old.get('worldId') != world['worldId'] or old.get('inputs') != identity
             or canon(old.get('frames')) != canon(frames)
             or bool(w.get('sha256') and w['sha256'] != digest(referenced))
-            or board_changed or _time_model_stale(segment, manifest))
+            or board_changed or (include_time and _time_model_stale(segment, manifest)))
 
 
 def _time_model_stale(segment, manifest):
@@ -415,7 +427,7 @@ def alignment_state(segment):
 
 
 def delivery_status(segment, viewer=VIEWER):
-    path = Path(viewer) / 'computed' / segment.key / 'manifest-01-delivery.json'
+    path = _data_root.data_dir(Path(viewer)) / 'computed' / segment.key / 'manifest-01-delivery.json'
     if not path.is_file():
         return None
     try:
@@ -460,7 +472,7 @@ def refresh_working_reference(recording_id, *, segments=None, mode='auto', viewe
     anchor = world_anchor(session) or {}
     inputs = []
     for s in own:
-        folder = Path(viewer)/'computed'/s.key
+        folder = _data_root.data_dir(Path(viewer))/'computed'/s.key
         path = folder/'manifest-01-delivery.json'
         if not path.is_file():
             continue
@@ -582,9 +594,9 @@ def align_segments(recording_id, keys=None, *, segments=None, progress=lambda _:
         from workflow_spatial_delivery import write_spatial
         for other in own:
             if other in chosen or (previous.get('referenceVersion') == ref['referenceVersion']
-                                   and (Path(viewer)/'computed'/other.key/'manifest-01-spatial.json').is_file()):
+                                   and (_data_root.data_dir(Path(viewer))/'computed'/other.key/'manifest-01-spatial.json').is_file()):
                 continue
-            folder = Path(viewer)/'computed'/other.key
+            folder = _data_root.data_dir(Path(viewer))/'computed'/other.key
             native_path = folder/'manifest-01-delivery.json'
             if native_path.exists():
                 native = read(native_path)

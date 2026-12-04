@@ -1,0 +1,52 @@
+{
+  "schema": "human-pilot-catalog-notes-v1",
+  "summary": {
+    "recorded_segments": 46,
+    "manipulation_operations": 34,
+    "calibration_reference_segments": 12,
+    "category_counts": {
+      "reference": 1,
+      "hand_identity": 1,
+      "sync": 10,
+      "normal": 10,
+      "miss": 10,
+      "adjust": 10,
+      "abort": 4
+    },
+    "source_stereo_overviews": 46,
+    "native_8hz_cached_segments": 11,
+    "hand_shape_comparison_segments": 10,
+    "hand_shape_comparison_frames": 689,
+    "robot_kinematic_comparison_segments": 3,
+    "robot_kinematic_comparison_frames": 181,
+    "contact_visual_v5_segments": 1,
+    "ace_selected_short_clips": 8,
+    "ace_frame_views": 1436
+  },
+  "canonical_list_recommendation": "Expose all46 operation-manifest segments in chronological order with category/split filters. Keep8 selected ACE short clips in a distinct group and link overlapping full operations. Do not use refined/corrected or Topo motion directories as the all-recordings inventory.",
+  "default_review_candidate": "normal-8",
+  "display_rules": [
+    "Unavailable methods must remain visible as not run, without filling frames from another operation.",
+    "Raw data availability does not mean full-rate decoded browser video already exists. Sparse contact sheets,8Hz native images and30Hz ACE exports must be labeled separately.",
+    "Asset URLs are relative to human-pilot root; catalog JSON/JS resides in viewer/.",
+    "Show source host-receipt time and camera device_ns; playback-relative time alone is insufficient for cross-method matching.",
+    "Camera0 exact device_ns join is necessary but insufficient for a same-stereo-pair comparison.",
+    "V5 exists only on normal-8; its initial block uses data through824.531 s, so pre-initialization display is not a causal online estimate.",
+    "V5 visual fitting residuals after an update are not independent prediction accuracy.",
+    "Raw pressure counts are not forces in newtons. Contact/slip-risk labels are hypotheses, not measured slip/support.",
+    "Existing tracked inputs are not qualified metric anatomical ground truth; kinematic solver success is not robot task success.",
+    "Preserve old v1 comparisons as historical artifacts; current wrist-anchored pair is the fairer engineering comparison, still not a topology-only ablation."
+  ],
+  "source_limitations": {
+    "registered_hand": "Fitted/refined, independent physical correspondence gate failed; neither completely raw/uncalibrated nor qualified registration.",
+    "derived_hand": "EMF sensor origins and FABRIK-derived interior joints, different hand shape source, raw SDK separately preserved; future visual anchors may be used.",
+    "historical_cup_geometry": "Temporal selection/interpolation may use future frames and can drift in occlusion.",
+    "v5": "Contact state + tag motion + gated per-frame visual correction, one real sequence; hidden cup pose not independently measured, model covariance scales not calibrated probabilities.",
+    "ace": "8 separate3 s source selections; actual monocular/stereo predictions, no new full-operation tracker or object/hand fusion."
+  },
+  "files_written": [
+    "viewer/clip-catalog.json",
+    "viewer/clip-catalog.js",
+    "viewer/catalog-notes.json"
+  ]
+}

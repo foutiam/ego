@@ -1,0 +1,8 @@
+{
+  "host": "<REMOTE_HOST>",
+  "port": "<REMOTE_PORT>",
+  "user": "<REMOTE_USER>",
+  "project_root": "<REMOTE_EXECUTOR_ROOT>",
+  "ssh_key_name": "<LOCAL_SSH_KEY_FILENAME>",
+  "reference_segment": "<REGISTERED_REFERENCE_SEGMENT>"
+}

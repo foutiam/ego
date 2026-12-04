@@ -14,6 +14,9 @@ The formal local training run is deferred to the NTU cluster
 serves inference on existing checkpoints.
 """
 from __future__ import annotations
+import sys as _sys_dr; from pathlib import Path as _Path_dr  # data_root (mirror layout, 2026-12-02)
+_sys_dr.path.insert(0, str(_Path_dr(__file__).resolve().parents[2] / 'scripts')) if str(_Path_dr(__file__).resolve().parents[2] / 'scripts') not in _sys_dr.path else None
+import data_root as _data_root  # noqa: E402
 
 import base64
 import collections
@@ -29,8 +32,8 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL_ZOO = ROOT / 'outputs/iebins-repro/model_zoo'
-OVERFIT_DIR = ROOT / 'outputs/iebins-repro/models_overfit/0916/iebins_nyu_overfit'
+MODEL_ZOO = _data_root.data_workspace() / 'outputs/iebins-repro/model_zoo'
+OVERFIT_DIR = _data_root.data_workspace() / 'outputs/iebins-repro/models_overfit/0916/iebins_nyu_overfit'
 
 
 def device_string():
@@ -204,7 +207,7 @@ class DepthRunner:
 
     def load(self, model_id):
         entry = find_checkpoint(model_id)
-        path = Path(entry['path'])
+        path = _data_root.resolve(entry['path'])
         if not path.exists():
             raise ValueError('Checkpoint 不存在：%s' % path)
         if self.entry is not None and self.entry['id'] == model_id and self.model is not None:
@@ -444,12 +447,12 @@ _ROW_RE = re.compile(r'^\s*(-?[\d.]+\s*,\s*){8}-?[\d.]+\s*$')
 
 EVAL_SOURCES = [
     {'model_id': 'nyu_official_L',
-     'log': ROOT / 'outputs/iebins-repro/eval-nyu-L.log',
+     'log': _data_root.data_workspace() / 'outputs/iebins-repro/eval-nyu-L.log',
      'dataset': 'nyu',
      'split': '官方 NYU Depth v2 test split（654 张，eigen_crop）',
      'audit_note': '与官方 README 表逐项偏差 ≤0.0006（P1 step 3 PASSED）。'},
     {'model_id': 'kitti_official_L',
-     'log': ROOT / 'outputs/iebins-repro/eval-kitti-L.log',
+     'log': _data_root.data_workspace() / 'outputs/iebins-repro/eval-kitti-L.log',
      'dataset': 'kitti',
      'split': '官方 KITTI Eigen test split（697 帧中 491 帧可评测：官方 '
               'data_depth_annotated 存档本身缺少 206 帧 GT，KITTI-206-AUDIT-PASS）',
@@ -712,8 +715,8 @@ class DepthTracker:
 
 
 # ---- /api/train/status support (honest deferred-training report) ---------
-TRAIN_OUT = ROOT / 'outputs/iebins-repro/train_main.out'
-TRAIN_PID = ROOT / 'outputs/iebins-repro/train_main.pid'
+TRAIN_OUT = _data_root.data_workspace() / 'outputs/iebins-repro/train_main.out'
+TRAIN_PID = _data_root.data_workspace() / 'outputs/iebins-repro/train_main.pid'
 _STEP_RE = re.compile(
     r'\[epoch\]\[s/s_per_e/gs\]: \[(\d+)\]\[(\d+)/(\d+)/(\d+)\], '
     r'lr: ([0-9.eE+-]+), loss: ([0-9.eE+-]+)')
